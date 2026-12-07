@@ -477,6 +477,7 @@ class CliTest(absltest.TestCase):
         cli.print_chip_info()
       output = f.getvalue()
       self.assertIn("latest vbar control agent is", output)
+      self.assertNotIn("TPU Hardware Metrics Skipped", output)
 
   def test_streaming_uses_correct_dynamic_refresh_rate(self):
     """Verifies Live is called with a dynamic, capped FPS for various rates."""
@@ -1499,6 +1500,218 @@ class CliTest(absltest.TestCase):
       expected_key = "buffer_transfer_latency[percentile=[p50,p90]]"
       self.assertIn(expected_key, parsed["metrics"])
       self.assertEqual(parsed["metrics"][expected_key], mock_dist_data)
+
+  def test_query_orbax_pygrain_without_local_tpu_chips_table_json_csv(self):
+    """Tests Orbax/PyGrain queries succeed without local TPUs or libtpu check."""
+    from tpu_info.registry import MetricRegistry  # pylint: disable=g-import-not-at-top
+
+    table1 = rich_table.Table()
+    table1.add_column("Size")
+    table1.add_row("10.50 GiB")
+    table2 = rich_table.Table()
+    table2.add_column("Read Size")
+    table2.add_row("1024 B")
+    renderables = [
+        text.Text("Orbax Write Size", style="table.title"),
+        table1,
+        text.Text("Pygrain Data Sources Read Size", style="table.title"),
+        table2,
+    ]
+    host_reqs = [
+        args.MetricRequest(name="orbax_write_size"),
+        args.MetricRequest(name="pygrain_data_sources_read_size"),
+    ]
+
+    with mock.patch.object(
+        device, "get_local_chips", return_value=(None, 0)
+    ), mock.patch.object(
+        cli_helper, "is_incompatible_python_version"
+    ) as mock_compat:
+      # 1. Table format
+      with mock.patch.object(
+          args,
+          "parse_arguments",
+          return_value=self._set_parser_args(
+              subcommand="query", metric=host_reqs, format="table"
+          ),
+      ), mock.patch.object(
+          cli_helper, "fetch_metric_tables", return_value=renderables
+      ) as mock_fetch:
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as f_out,
+            contextlib.redirect_stderr(io.StringIO()) as f_err,
+        ):
+          cli.print_chip_info()
+        mock_fetch.assert_called_once_with(
+            [
+                ("orbax_write_size", None),
+                ("pygrain_data_sources_read_size", None),
+            ],
+            None,
+            0,
+        )
+        self.assertEqual(f_err.getvalue(), "")
+        self.assertIn("10.50 GiB", f_out.getvalue())
+        self.assertIn("1024 B", f_out.getvalue())
+        self.assertNotIn("TPU Hardware Metrics Skipped", f_out.getvalue())
+
+      # 2. JSON format
+      with mock.patch.object(
+          args,
+          "parse_arguments",
+          return_value=self._set_parser_args(
+              subcommand="query", metric=host_reqs[:1], format="json"
+          ),
+      ), mock.patch.object(
+          MetricRegistry,
+          "get_raw_metric",
+          return_value=[{"name": "jax_orbax_write_gbytes", "value": 10.5}],
+      ) as mock_raw:
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as f_out,
+            contextlib.redirect_stderr(io.StringIO()) as f_err,
+        ):
+          cli.print_chip_info()
+        mock_raw.assert_called_once_with("orbax_write_size", None, 0, None)
+        self.assertEqual(f_err.getvalue(), "")
+        parsed = json.loads(f_out.getvalue())
+        self.assertEqual(
+            parsed["metrics"]["orbax_write_size"],
+            [{"name": "jax_orbax_write_gbytes", "value": 10.5}],
+        )
+
+      # 3. CSV format (including multi-table title preservation)
+      table1.title = None
+      table2.title = None
+      with mock.patch.object(
+          args,
+          "parse_arguments",
+          return_value=self._set_parser_args(
+              subcommand="query", metric=host_reqs, format="csv"
+          ),
+      ), mock.patch.object(
+          cli_helper, "fetch_metric_tables", return_value=renderables
+      ):
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as f_out,
+            contextlib.redirect_stderr(io.StringIO()) as f_err,
+        ):
+          cli.print_chip_info()
+        self.assertEqual(f_err.getvalue(), "")
+        self.assertIn("# Table: Orbax Write Size", f_out.getvalue())
+        self.assertIn(
+            "# Table: Pygrain Data Sources Read Size", f_out.getvalue()
+        )
+
+      # Host-only CPU queries should not invoke the libtpu canary check.
+      mock_compat.assert_not_called()
+
+  def test_no_tpu_chips_prints_host_query_hint(self):
+    """Tests hardware-only query and dashboard print an actionable CPU hint."""
+    for parsed_args in (
+        self._set_parser_args(subcommand="dashboard", format="table"),
+        self._set_parser_args(
+            subcommand="query", group=["runtime"], format="table"
+        ),
+    ):
+      with mock.patch.object(
+          device, "get_local_chips", return_value=(None, 0)
+      ), mock.patch.object(
+          cli_helper, "fetch_metric_tables"
+      ) as mock_fetch, mock.patch.object(
+          args, "parse_arguments", return_value=parsed_args
+      ):
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as f_out,
+            contextlib.redirect_stderr(io.StringIO()) as f_err,
+        ):
+          cli.print_chip_info()
+        mock_fetch.assert_not_called()
+        self.assertEqual(f_out.getvalue(), "")
+        self.assertIn("No TPU chips found.", f_err.getvalue())
+        self.assertIn("tpu-info query -g orbax", f_err.getvalue())
+
+  def test_query_mixed_host_and_hardware_without_local_tpu_chips(self):
+    """Tests graceful degradation on mixed host + hardware queries without TPUs."""
+    from tpu_info.registry import MetricRegistry  # pylint: disable=g-import-not-at-top
+
+    orbax_table = rich_table.Table(title="Orbax Write Size")
+    orbax_table.add_column("Size")
+    orbax_table.add_row("10.50 GiB")
+    mixed_reqs = [
+        args.MetricRequest(name="orbax_write_size"),
+        args.MetricRequest(name="hbm_usage"),
+    ]
+
+    with mock.patch.object(device, "get_local_chips", return_value=(None, 0)):
+      # 1. Table format
+      with mock.patch.object(
+          args,
+          "parse_arguments",
+          return_value=self._set_parser_args(
+              subcommand="query", metric=mixed_reqs, format="table"
+          ),
+      ), mock.patch.object(
+          cli_helper, "fetch_metric_tables", return_value=[orbax_table]
+      ) as mock_fetch:
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as f_out,
+            contextlib.redirect_stderr(io.StringIO()) as f_err,
+        ):
+          cli.print_chip_info()
+        mock_fetch.assert_called_once_with(
+            [("orbax_write_size", None)], None, 0
+        )
+        self.assertEqual(f_err.getvalue(), "")
+        self.assertIn("TPU Hardware Metrics Skipped", f_out.getvalue())
+        self.assertIn("hbm_usage", f_out.getvalue())
+
+      # 2. JSON format
+      with mock.patch.object(
+          args,
+          "parse_arguments",
+          return_value=self._set_parser_args(
+              subcommand="query", metric=mixed_reqs, format="json"
+          ),
+      ), mock.patch.object(
+          MetricRegistry,
+          "get_raw_metric",
+          return_value=[{"name": "jax_orbax_write_gbytes", "value": 10.5}],
+      ) as mock_raw:
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as f_out,
+            contextlib.redirect_stderr(io.StringIO()) as f_err,
+        ):
+          cli.print_chip_info()
+        mock_raw.assert_called_once_with("orbax_write_size", None, 0, None)
+        self.assertIn("No TPU chips found.", f_err.getvalue())
+        parsed = json.loads(f_out.getvalue())
+        self.assertEqual(
+            parsed["metrics"]["hbm_usage"], "ERROR: No TPU chips found."
+        )
+
+      # 3. CSV format
+      with mock.patch.object(
+          args,
+          "parse_arguments",
+          return_value=self._set_parser_args(
+              subcommand="query", metric=mixed_reqs, format="csv"
+          ),
+      ), mock.patch.object(
+          cli_helper, "fetch_metric_tables", return_value=[orbax_table]
+      ):
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as f_out,
+            contextlib.redirect_stderr(io.StringIO()) as f_err,
+        ):
+          cli.print_chip_info()
+        self.assertIn(
+            "WARNING: No TPU chips found. Skipping TPU hardware metrics:"
+            " hbm_usage",
+            f_err.getvalue(),
+        )
+        self.assertIn("10.50 GiB", f_out.getvalue())
+        self.assertNotIn("WARNING", f_out.getvalue())
 
 
 if __name__ == "__main__":

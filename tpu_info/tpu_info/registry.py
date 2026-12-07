@@ -94,6 +94,7 @@ class MetricRegistry:
   _lock: threading.RLock = threading.RLock()
   _descriptors: dict[str, MetricDescriptor]
   _loaded: bool
+  HOST_METRIC_GROUPS: frozenset[str] = frozenset({"orbax", "pygrain"})
 
   def __new__(cls) -> "MetricRegistry":
     """Either constructs or returns the singleton instance of MetricRegistry.
@@ -510,7 +511,7 @@ class MetricRegistry:
       )
       return _to_json_serializable(raw_data)
 
-    if desc.group in ("orbax", "pygrain"):
+    if desc.group in self.HOST_METRIC_GROUPS:
       from tpu_info import metrics as tpu_metrics_mod  # pylint: disable=g-import-not-at-top
 
       port = (

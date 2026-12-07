@@ -353,7 +353,7 @@ def fetch_metric_tables(
   other_metrics = []
   for metric in validated_metrics:
     desc = MetricRegistry().get_descriptor(metric[0])
-    if desc and desc.group in ("orbax", "pygrain"):
+    if desc and desc.group in MetricRegistry.HOST_METRIC_GROUPS:
       prom_metrics.append(metric)
     else:
       other_metrics.append(metric)

@@ -34,6 +34,12 @@ from rich import text
 # The minimum refresh rate in seconds, corresponding to a max of 30 FPS.
 MIN_REFRESH_RATE_SECONDS = 1.0 / 30
 
+_NO_TPU_CHIPS_MSG = (
+    "No TPU chips found. To query host-level Orbax or PyGrain metrics on a"
+    " CPU-only node, use 'tpu-info query -g orbax' or"
+    " 'tpu-info query -g pygrain'."
+)
+
 
 def run_dashboard_streaming(
     rate: float,
@@ -215,14 +221,13 @@ def print_chip_info():
     sys.exit(1)
 
   console_obj = console.Console()
-  is_incompatible = cli_helper.is_incompatible_python_version()
-
   output_format = getattr(cli_args, "format", "table")
-  if is_incompatible and output_format == "table":
-    console_obj.print(cli_helper.get_py_compat_warning_panel())
 
   # Handle global version check
   if cli_args.version:
+    is_incompatible = cli_helper.is_incompatible_python_version()
+    if is_incompatible and output_format == "table":
+      console_obj.print(cli_helper.get_py_compat_warning_panel())
     if output_format == "table":
       print(f"- tpu-info version: {cli_helper.fetch_cli_version()}")
       if is_incompatible:
@@ -293,11 +298,17 @@ def print_chip_info():
     return
 
   chip_type, count = device.get_local_chips()
-  if not chip_type:
-    print("No TPU chips found.", file=sys.stderr)
+  if not chip_type and subcommand != "query":
+    print(_NO_TPU_CHIPS_MSG, file=sys.stderr)
     return
+  if (
+      subcommand != "query"
+      and output_format == "table"
+      and cli_helper.is_incompatible_python_version()
+  ):
+    console_obj.print(cli_helper.get_py_compat_warning_panel())
 
-  if subcommand == "dashboard":
+  if subcommand == "dashboard" and chip_type is not None:
     if cli_args.streaming:
       run_dashboard_streaming(
           cli_args.rate, chip_type, count, output_format, console_obj
@@ -325,7 +336,7 @@ def print_chip_info():
           print(f"WARNING: {error_msg}", file=sys.stderr)
         print(cli_helper.serialize_dashboard_to_csv(status_list, chip_type))
 
-  elif subcommand == "pmon":
+  elif subcommand == "pmon" and chip_type is not None:
     if cli_args.streaming:
       run_pmon_streaming(
           cli_args.rate, chip_type, count, output_format, console_obj
@@ -353,11 +364,11 @@ def print_chip_info():
       sys.exit(1)
 
     try:
+      from tpu_info.registry import MetricRegistry  # pylint: disable=g-import-not-at-top
+
+      registry = MetricRegistry()
       metric_requests = list(cli_args.metric) if cli_args.metric else []
       if group_arg:
-        from tpu_info.registry import MetricRegistry  # pylint: disable=g-import-not-at-top
-
-        registry = MetricRegistry()
         for g in group_arg:
           if g not in registry.get_all_groups():
             raise args_helper.MetricParsingError(
@@ -373,21 +384,56 @@ def print_chip_info():
           metric_requests
       )
 
+      host_metrics = []
+      hw_metrics = []
+      for m in validated_metrics:
+        desc = registry.get_descriptor(m[0])
+        if desc and desc.group in MetricRegistry.HOST_METRIC_GROUPS:
+          host_metrics.append(m)
+        else:
+          hw_metrics.append(m)
+
+      if not chip_type and not host_metrics:
+        print(_NO_TPU_CHIPS_MSG, file=sys.stderr)
+        return
+
+      if (
+          chip_type
+          and hw_metrics
+          and output_format == "table"
+          and cli_helper.is_incompatible_python_version()
+      ):
+        console_obj.print(cli_helper.get_py_compat_warning_panel())
+
+      metrics_to_fetch = host_metrics if not chip_type else validated_metrics
+
       if output_format == "table":
         renderables = cli_helper.fetch_metric_tables(
-            validated_metrics, chip_type, count
+            metrics_to_fetch, chip_type, count
         )
+        if not chip_type and hw_metrics:
+          skipped_names = ", ".join(m[0] for m in hw_metrics)
+          renderables = list(renderables)
+          renderables.append(
+              panel.Panel(
+                  "No TPU chips found. Skipping TPU hardware metrics:"
+                  f" {skipped_names}",
+                  title=(
+                      "[bold yellow]TPU Hardware Metrics Skipped[/bold yellow]"
+                  ),
+                  border_style="yellow",
+                  box=box.ASCII,
+              )
+          )
         for item in renderables:
           console_obj.print(item)
       elif output_format == "json":
         import json as std_json  # pylint: disable=g-import-not-at-top
-        from tpu_info.registry import MetricRegistry  # pylint: disable=g-import-not-at-top
 
         utc_time = datetime.datetime.now(datetime.timezone.utc)
         timestamp_str = utc_time.isoformat()
 
         metrics_data = {}
-        registry = MetricRegistry()
         for metric_req in validated_metrics:
           metric_name = metric_req[0]
           filters = metric_req[1]
@@ -403,6 +449,8 @@ def print_chip_info():
           else:
             metric_key = metric_name
           try:
+            if not chip_type and metric_req in hw_metrics:
+              raise RuntimeError("No TPU chips found.")
             raw_data = registry.get_raw_metric(
                 metric_name, chip_type, count, filters
             )
@@ -422,13 +470,27 @@ def print_chip_info():
         )
       elif output_format == "csv":
         renderables = cli_helper.fetch_metric_tables(
-            validated_metrics, chip_type, count
+            metrics_to_fetch, chip_type, count
         )
+        if not chip_type and hw_metrics:
+          skipped_names = ", ".join(m[0] for m in hw_metrics)
+          print(
+              "WARNING: No TPU chips found. Skipping TPU hardware metrics:"
+              f" {skipped_names}",
+              file=sys.stderr,
+          )
         tables = []
+        pending_title: str | None = None
         for item in renderables:
-          if isinstance(item, rich_table.Table):
+          if isinstance(item, text.Text):
+            pending_title = item.plain
+          elif isinstance(item, rich_table.Table):
+            if getattr(item, "title", None) is None and pending_title:
+              item.title = pending_title
+            pending_title = None
             tables.append(item)
           elif isinstance(item, panel.Panel):
+            pending_title = None
             # Strip rich tags and print warning to stderr
             import re as std_re  # pylint: disable=g-import-not-at-top
             renderable_content = getattr(item, "renderable", item)
