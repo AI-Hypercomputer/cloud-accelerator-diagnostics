@@ -2655,6 +2655,25 @@ class SerializationAndUtilityTest(parameterized.TestCase):
     self.assertIn("N/A", text_out)
     self.assertNotIn("-0.00 GiB", text_out)
 
+  def test_get_duty_cycle_table_none_chip_type(self):
+    """Verifies get_duty_cycle_table handles chip_type=None without crashing."""
+    usage_list = [metrics.Usage(0, 100, 200, 50.0)]
+    with mock.patch.object(
+        cli_helper, "get_device_usage", return_value=usage_list
+    ):
+      renderables = cli_helper.get_duty_cycle_table(None, 1)
+      self.assertLen(renderables, 1)
+      self.assertIsInstance(renderables[0], rich_table.Table)
+
+    error_panel = panel.Panel("Error")
+    with mock.patch.object(
+        cli_helper, "get_device_usage", return_value=error_panel
+    ):
+      renderables = cli_helper.get_duty_cycle_table(None, 2)
+      self.assertLen(renderables, 2)
+      self.assertIs(renderables[0], error_panel)
+      self.assertIsInstance(renderables[1], rich_table.Table)
+
 
 if __name__ == "__main__":
   absltest.main()

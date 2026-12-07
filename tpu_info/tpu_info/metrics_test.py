@@ -1055,6 +1055,21 @@ class TestMetrics(parameterized.TestCase):
     ):
       _ = metrics.NON_EXISTENT_METRIC_ATTR
 
+  def test_get_chip_usage_none_chip_type(self):
+    responses = {
+        metrics.MetricName.TOTAL_MEMORY: [100, 100],
+        metrics.MetricName.MEMORY_USAGE: [50, 60],
+        metrics.MetricName.DUTY_CYCLE_PCT: [25.0, 75.0],
+    }
+    expected = [
+        metrics.Usage(0, 50, 100, 25.0),
+        metrics.Usage(1, 60, 100, 75.0),
+    ]
+    with self._fake_gauge_tpu_metrics(responses) as fake_libtpu_addr:
+      self.assertListEqual(
+          metrics.get_chip_usage(None, fake_libtpu_addr), expected
+      )
+
 
 if __name__ == "__main__":
   absltest.main()

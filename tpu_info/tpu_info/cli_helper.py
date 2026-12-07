@@ -342,7 +342,7 @@ def fetch_process_table(
 
 def fetch_metric_tables(
     validated_metrics: list[tuple[str, dict[str, Any] | None]],
-    chip_type: device.TpuChip,
+    chip_type: device.TpuChip | None,
     count: int,
 ) -> list[console.RenderableType]:
   """Returns a list of metric tables."""
@@ -392,7 +392,7 @@ def _fetch_prometheus_metrics_batch(
 
 def get_metric_table(
     metric: tuple[str, dict[str, Any] | None],
-    chip_type: device.TpuChip,
+    chip_type: device.TpuChip | None,
     count: int,
 ) -> list[console.RenderableType]:
   """Returns a table with the given metric info."""
@@ -739,7 +739,7 @@ def get_hbm_usage_table(
 
 
 def get_duty_cycle_table(
-    chip_type: device.TpuChip,
+    chip_type: device.TpuChip | None,
     count: int,
 ) -> list[console.RenderableType]:
   """Returns a table with the duty cycle info."""
@@ -748,7 +748,9 @@ def get_duty_cycle_table(
   )
   renderables: list[console.RenderableType] = []
   device_usage = get_device_usage(chip_type)
-  device_per_chip = chip_type.value.devices_per_chip
+  device_per_chip = (
+      chip_type.value.devices_per_chip if chip_type is not None else 1
+  )
 
   if isinstance(device_usage, list):
     for chip in device_usage:
@@ -829,7 +831,7 @@ def get_tensorcore_idle_duration_table(
 
 
 def get_device_usage(
-    chip_type: device.TpuChip,
+    chip_type: device.TpuChip | None,
 ) -> list[metrics.Usage] | panel.Panel:
   """Returns a list of device usage metrics and exception renderable if any."""
   try:

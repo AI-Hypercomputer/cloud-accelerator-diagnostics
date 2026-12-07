@@ -473,7 +473,7 @@ def get_chip_usage_new(
 
 
 def get_chip_usage(
-    chip_type: device.TpuChip, addr: str = "localhost:8431"
+    chip_type: device.TpuChip | None, addr: str = "localhost:8431"
 ) -> list[Usage]:
   """Gets usage statistics for all attached TPU devices.
 
@@ -503,9 +503,12 @@ def get_chip_usage(
 
   # Duty cycle is always measured per-chip, while memory is measured per-core.
   # Repeat if necessary so these responses are the same length.
+  devices_per_chip = (
+      chip_type.value.devices_per_chip if chip_type is not None else 1
+  )
   duty_cycle_pct_per_core = list(
       itertools.chain.from_iterable(
-          itertools.repeat(d, chip_type.value.devices_per_chip)
+          itertools.repeat(d, devices_per_chip)
           for d in duty_cycle_pct
       )
   )
