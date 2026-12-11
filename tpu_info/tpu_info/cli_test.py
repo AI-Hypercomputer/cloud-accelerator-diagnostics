@@ -15,9 +15,11 @@
 import argparse
 import contextlib
 import datetime
+import http.server
 import io
 import json
 import sys
+import threading
 from unittest import mock
 
 from absl.testing import absltest
@@ -1712,6 +1714,187 @@ class CliTest(absltest.TestCase):
         )
         self.assertIn("10.50 GiB", f_out.getvalue())
         self.assertNotIn("WARNING", f_out.getvalue())
+
+  def test_query_with_prometheus_url_table_json_csv(self):
+    """Tests forwarding --prometheus-url across table, json, and csv formats."""
+    from tpu_info.registry import MetricRegistry  # pylint: disable=g-import-not-at-top
+
+    orbax_table = rich_table.Table(title="Orbax Write Size")
+    orbax_table.add_column("Size")
+    orbax_table.add_row("10.50 GiB")
+    prom_url = "http://10.0.0.5:9431/metrics"
+
+    with mock.patch.object(
+        device, "get_local_chips", return_value=(device.TpuChip.V6E, 4)
+    ):
+      # 1. Table
+      with mock.patch.object(
+          args,
+          "parse_arguments",
+          return_value=self._set_parser_args(
+              subcommand="query",
+              metric=[args.MetricRequest(name="orbax_write_size")],
+              format="table",
+              prometheus_url=prom_url,
+          ),
+      ), mock.patch.object(
+          cli_helper, "fetch_metric_tables", return_value=[orbax_table]
+      ) as mock_fetch:
+        with contextlib.redirect_stdout(io.StringIO()):
+          cli.print_chip_info()
+        mock_fetch.assert_called_once_with(
+            [("orbax_write_size", None)],
+            device.TpuChip.V6E,
+            4,
+            prometheus_url=prom_url,
+        )
+
+      # 2. JSON
+      with mock.patch.object(
+          args,
+          "parse_arguments",
+          return_value=self._set_parser_args(
+              subcommand="query",
+              metric=[args.MetricRequest(name="orbax_write_size")],
+              format="json",
+              prometheus_url=prom_url,
+          ),
+      ), mock.patch.object(
+          MetricRegistry,
+          "get_raw_metric",
+          return_value=[{"name": "jax_orbax_write_gbytes", "value": 10.5}],
+      ) as mock_raw:
+        with contextlib.redirect_stdout(io.StringIO()):
+          cli.print_chip_info()
+        mock_raw.assert_called_once_with(
+            "orbax_write_size",
+            device.TpuChip.V6E,
+            4,
+            None,
+            prometheus_url=prom_url,
+        )
+
+      # 3. CSV
+      with mock.patch.object(
+          args,
+          "parse_arguments",
+          return_value=self._set_parser_args(
+              subcommand="query",
+              metric=[args.MetricRequest(name="orbax_write_size")],
+              format="csv",
+              prometheus_url=prom_url,
+          ),
+      ), mock.patch.object(
+          cli_helper, "fetch_metric_tables", return_value=[orbax_table]
+      ) as mock_fetch:
+        with contextlib.redirect_stdout(io.StringIO()):
+          cli.print_chip_info()
+        mock_fetch.assert_called_once_with(
+            [("orbax_write_size", None)],
+            device.TpuChip.V6E,
+            4,
+            prometheus_url=prom_url,
+        )
+
+  def test_end_to_end_live_http_prometheus_server_table_json_csv(self):
+    """End-to-end CLI verification against a live local HTTP Prometheus server."""
+    payload = (
+        b"# HELP jax_orbax_write_gbytes Size of checkpoint written in GiB.\n"
+        b"# TYPE jax_orbax_write_gbytes counter\n"
+        b'jax_orbax_write_gbytes{host="pathways-head"} 42.5\n'
+        b"# HELP grain_python_data_sources_bytes_read PyGrain bytes read.\n"
+        b"# TYPE grain_python_data_sources_bytes_read counter\n"
+        b'grain_python_data_sources_bytes_read{host="pathways-head",'
+        b'source="array"} 1024.0\n'
+    )
+
+    class _PromHandler(http.server.BaseHTTPRequestHandler):
+
+      def do_GET(self):  # pylint: disable=invalid-name
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4")
+        self.end_headers()
+        self.wfile.write(payload)
+
+      def log_message(self, fmt, *unused_args):
+        del fmt, unused_args
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _PromHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+      with mock.patch.object(
+          cli_helper, "is_incompatible_python_version", return_value=False
+      ), mock.patch.object(device, "get_local_chips", return_value=(None, 0)):
+        base_argv = [
+            "tpu-info",
+            "query",
+            "--metric",
+            "orbax_write_size",
+            "--metric",
+            "pygrain_data_sources_read_size",
+            f"--prometheus-url=http://127.0.0.1:{port}/metrics",
+        ]
+        # 1. Table format on CPU-only host
+        with mock.patch.object(
+            sys, "argv", base_argv + ["--format=table"]
+        ), contextlib.redirect_stdout(
+            io.StringIO()
+        ) as f_out, contextlib.redirect_stderr(
+            io.StringIO()
+        ) as f_err:
+          cli.print_chip_info()
+        table_out = f_out.getvalue()
+        self.assertEqual(f_err.getvalue(), "")
+        self.assertIn("Orbax Write Size", table_out)
+        self.assertIn("42.50 GiB", table_out)
+        self.assertIn("Pygrain Data Sources Read Size", table_out)
+        self.assertIn("array", table_out)
+        self.assertIn("1024 B", table_out)
+
+        # 2. JSON format on CPU-only host
+        with mock.patch.object(
+            sys, "argv", base_argv + ["--format=json"]
+        ), contextlib.redirect_stdout(
+            io.StringIO()
+        ) as f_out, contextlib.redirect_stderr(
+            io.StringIO()
+        ) as f_err:
+          cli.print_chip_info()
+        json_out = f_out.getvalue()
+        self.assertEqual(f_err.getvalue(), "")
+        parsed = json.loads(json_out)
+        self.assertEqual(
+            parsed["metrics"]["orbax_write_size"][0]["value"], 42.5
+        )
+        self.assertEqual(
+            parsed["metrics"]["orbax_write_size"][0]["labels"]["host"],
+            "pathways-head",
+        )
+        self.assertEqual(
+            parsed["metrics"]["pygrain_data_sources_read_size"][0]["value"],
+            1024.0,
+        )
+
+        # 3. CSV format on CPU-only host (multi-table with titles)
+        with mock.patch.object(
+            sys, "argv", base_argv + ["--format=csv"]
+        ), contextlib.redirect_stdout(
+            io.StringIO()
+        ) as f_out, contextlib.redirect_stderr(
+            io.StringIO()
+        ) as f_err:
+          cli.print_chip_info()
+        csv_out = f_out.getvalue()
+        self.assertEqual(f_err.getvalue(), "")
+        self.assertIn("# Table: Orbax Write Size", csv_out)
+        self.assertIn("42.50 GiB", csv_out)
+        self.assertIn("# Table: Pygrain Data Sources Read Size", csv_out)
+        self.assertIn("array,1024 B", csv_out)
+    finally:
+      server.shutdown()
+      server.server_close()
 
 
 if __name__ == "__main__":

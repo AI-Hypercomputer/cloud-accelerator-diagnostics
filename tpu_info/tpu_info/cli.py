@@ -405,11 +405,17 @@ def print_chip_info():
       ):
         console_obj.print(cli_helper.get_py_compat_warning_panel())
 
+      prometheus_url = getattr(cli_args, "prometheus_url", None)
+      prom_kwargs = (
+          {"prometheus_url": prometheus_url}
+          if prometheus_url is not None
+          else {}
+      )
       metrics_to_fetch = host_metrics if not chip_type else validated_metrics
 
       if output_format == "table":
         renderables = cli_helper.fetch_metric_tables(
-            metrics_to_fetch, chip_type, count
+            metrics_to_fetch, chip_type, count, **prom_kwargs
         )
         if not chip_type and hw_metrics:
           skipped_names = ", ".join(m[0] for m in hw_metrics)
@@ -452,7 +458,7 @@ def print_chip_info():
             if not chip_type and metric_req in hw_metrics:
               raise RuntimeError("No TPU chips found.")
             raw_data = registry.get_raw_metric(
-                metric_name, chip_type, count, filters
+                metric_name, chip_type, count, filters, **prom_kwargs
             )
             metrics_data[metric_key] = raw_data
           except Exception as e:  # pylint: disable=broad-exception-caught
@@ -470,7 +476,7 @@ def print_chip_info():
         )
       elif output_format == "csv":
         renderables = cli_helper.fetch_metric_tables(
-            metrics_to_fetch, chip_type, count
+            metrics_to_fetch, chip_type, count, **prom_kwargs
         )
         if not chip_type and hw_metrics:
           skipped_names = ", ".join(m[0] for m in hw_metrics)

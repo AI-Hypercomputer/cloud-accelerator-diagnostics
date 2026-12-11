@@ -233,6 +233,50 @@ class ArgsTest(absltest.TestCase):
     self.assertTrue(parsed_args.version)
     self.assertEqual(parsed_args.format, "json")
 
+  def test_prometheus_url_flag(self):
+    """Tests --prometheus-url and --prometheus_url flags across subcommands."""
+    parsed_default = args.parse_arguments(argv=["query", "-g", "orbax"])
+    self.assertIsNone(parsed_default.prometheus_url)
+
+    parsed_query = args.parse_arguments(
+        argv=[
+            "query",
+            "-g",
+            "orbax",
+            "--prometheus-url",
+            "http://10.0.0.5:9431/metrics",
+        ]
+    )
+    self.assertEqual(parsed_query.subcommand, "query")
+    self.assertEqual(
+        parsed_query.prometheus_url, "http://10.0.0.5:9431/metrics"
+    )
+
+    parsed_preceding = args.parse_arguments(
+        argv=[
+            "--prometheus_url",
+            "10.0.0.5:9431",
+            "query",
+            "--metric",
+            "orbax_write_size",
+        ]
+    )
+    self.assertEqual(parsed_preceding.subcommand, "query")
+    self.assertEqual(parsed_preceding.prometheus_url, "10.0.0.5:9431")
+
+    with mock.patch("sys.stderr", new_callable=io.StringIO):
+      parsed_legacy = args.parse_arguments(
+          argv=["--prometheus-url", "pathways-head:9431", "-g", "pygrain"]
+      )
+    self.assertEqual(parsed_legacy.subcommand, "query")
+    self.assertEqual(parsed_legacy.prometheus_url, "pathways-head:9431")
+
+    with mock.patch("sys.stderr", new_callable=io.StringIO):
+      with self.assertRaises(SystemExit):
+        args.parse_arguments(
+            argv=["dashboard", "--prometheus-url", "pathways-head:9431"]
+        )
+
 
 class ArgsMetricFilterTest(absltest.TestCase):
 

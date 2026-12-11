@@ -279,6 +279,16 @@ def parse_arguments(argv: list[str] | None = None):
       action=_MetricAndFilterAction,
       help="Filter string for preceding metric.",
   )
+  query_parser.add_argument(
+      "--prometheus-url",
+      "--prometheus_url",
+      dest="prometheus_url",
+      default=None,
+      help=(
+          "Prometheus server URL or host[:port] for scraping Orbax/PyGrain"
+          " metrics (default: localhost:9431)."
+      ),
+  )
 
   # 4. topo subcommand
   subparsers.add_parser(
