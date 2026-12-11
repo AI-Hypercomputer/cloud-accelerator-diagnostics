@@ -15,11 +15,13 @@
 """Client library for libtpu runtime metrics."""
 import dataclasses
 import enum
+import ipaddress
 import itertools
 import os
 import typing
 from typing import Any
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from tpu_info import device
@@ -164,26 +166,164 @@ class PrometheusConnectionError(Exception):
   pass
 
 
-def scrape_prometheus(port: int) -> list[Metric]:
-  """Scrapes Prometheus metrics from localhost on the given port.
+PROMETHEUS_DEFAULT_HOST = "localhost"
+_ALLOWED_PROMETHEUS_SCHEMES = frozenset({"http", "https"})
+
+
+def _strip_url_userinfo(url: str) -> str:
+  """Removes any embedded userinfo (username/password) from a URL."""
+  parts = urllib.parse.urlsplit(url)
+  if "@" not in parts.netloc:
+    return url
+  _, hostport = parts.netloc.rsplit("@", 1)
+  return urllib.parse.urlunsplit(
+      (parts.scheme, hostport, parts.path, parts.query, parts.fragment)
+  )
+
+
+def format_prometheus_url(
+    port: int = 9431,
+    host: str | None = None,
+    url: str | None = None,
+) -> str:
+  """Formats and validates the Prometheus metrics scrape URL.
+
+  Args:
+    port: Default or configured port number (default: 9431).
+    host: Optional host or host:port override.
+    url: Optional explicit URL or host[:port] override (highest precedence).
+
+  Returns:
+    The full HTTP/HTTPS URL to the Prometheus `/metrics` endpoint.
+
+  Raises:
+    ValueError: If the target uses an unsupported scheme, embeds
+      userinfo/credentials, contains whitespace, lacks a hostname, or has an
+      invalid port.
+  """
+  candidates = (
+      url,
+      os.environ.get("TPU_INFO_PROMETHEUS_URL"),
+      host,
+      os.environ.get("PROMETHEUS_HOST"),
+  )
+  target = next((c.strip() for c in candidates if c and c.strip()), "")
+  if not target:
+    return f"http://{PROMETHEUS_DEFAULT_HOST}:{port}/metrics"
+  if any(ch.isspace() for ch in target):
+    raise ValueError("Prometheus URL must not contain whitespace.")
+
+  scheme_sep = target.find("://")
+  has_scheme = scheme_sep != -1 and not any(
+      sep in target[:scheme_sep] for sep in ("/", "?", "#")
+  )
+  if has_scheme:
+    parts = urllib.parse.urlsplit(target)
+    if parts.scheme not in _ALLOWED_PROMETHEUS_SCHEMES:
+      raise ValueError(
+          f"Unsupported Prometheus URL scheme: {parts.scheme!r}."
+          " Expected 'http' or 'https'."
+      )
+  else:
+    sep_idx = min(
+        (
+            idx
+            for idx in (target.find("/"), target.find("?"), target.find("#"))
+            if idx != -1
+        ),
+        default=len(target),
+    )
+    authority, tail = target[:sep_idx], target[sep_idx:]
+    try:
+      addr = ipaddress.ip_address(authority)
+    except ValueError:
+      addr = None
+    if isinstance(addr, ipaddress.IPv6Address):
+      target = f"[{authority}]{tail}"
+    parts = urllib.parse.urlsplit(f"http://{target}")
+
+  if "@" in parts.netloc:
+    raise ValueError("Prometheus URL must not contain userinfo/credentials.")
+
+  hostname = parts.hostname
+  if not hostname:
+    raise ValueError("Prometheus URL must include a hostname.")
+  if parts.netloc.endswith(":"):
+    raise ValueError("Prometheus URL contains an empty port.")
+
+  parsed_port = parts.port  # Raises ValueError on invalid or out-of-range port.
+  if parsed_port == 0:
+    raise ValueError("Prometheus URL port must be between 1 and 65535.")
+
+  effective_port = (
+      parsed_port if parsed_port is not None else (None if has_scheme else port)
+  )
+  host_part = f"[{hostname}]" if ":" in hostname else hostname
+  netloc = (
+      f"{host_part}:{effective_port}"
+      if effective_port is not None
+      else host_part
+  )
+
+  if not parts.path:
+    path = "/metrics"
+  elif parts.path.endswith("/"):
+    path = f"{parts.path}metrics"
+  else:
+    path = parts.path
+
+  return urllib.parse.urlunsplit(
+      (parts.scheme, netloc, path, parts.query, parts.fragment)
+  )
+
+
+def format_prometheus_target_desc(
+    port: int = 9431,
+    host: str | None = None,
+    url: str | None = None,
+    *,
+    target_url: str | None = None,
+) -> str:
+  """Returns a human-readable scrape target description for error messages."""
+  resolved_url = (
+      _strip_url_userinfo(target_url)
+      if target_url is not None
+      else format_prometheus_url(port, host=host, url=url)
+  )
+  default_url = f"http://{PROMETHEUS_DEFAULT_HOST}:{port}/metrics"
+  return (
+      f"at {resolved_url}" if resolved_url != default_url else f"on port {port}"
+  )
+
+
+def scrape_prometheus(
+    port: int,
+    host: str | None = None,
+    url: str | None = None,
+) -> list[Metric]:
+  """Scrapes Prometheus metrics from the given port, host, or URL.
 
   Args:
     port: The port number to scrape metrics from.
+    host: Optional hostname or host:port to scrape metrics from.
+    url: Optional full URL or host[:port] override to scrape metrics from.
 
   Returns:
     A list of Metric objects.
 
   Raises:
+    ValueError: If the configured Prometheus URL or host is invalid.
     PrometheusConnectionError: If the connection to the Prometheus server fails.
   """
-  url = f"http://localhost:{port}/metrics"
+  target_url = format_prometheus_url(port, host=host, url=url)
   try:
-    with urllib.request.urlopen(url, timeout=2) as response:
+    with urllib.request.urlopen(target_url, timeout=2) as response:
       content = response.read().decode("utf-8")
       return list(text_string_to_metric_families(content))
   except Exception as e:
+    target_desc = format_prometheus_target_desc(port, target_url=target_url)
     raise PrometheusConnectionError(
-        f"Failed to scrape Prometheus on port {port}: {e}"
+        f"Failed to scrape Prometheus {target_desc}: {e}"
     ) from e
 
 
@@ -395,7 +535,11 @@ def get_orbax_metrics() -> list[Metric]:
   else:
     port = ORBAX_PROMETHEUS_DEFAULT_PORT
 
-  all_metrics = scrape_prometheus(port)
+  host_str = os.environ.get("ORBAX_PROMETHEUS_HOST")
+  if host_str:
+    all_metrics = scrape_prometheus(port, host=host_str)
+  else:
+    all_metrics = scrape_prometheus(port)
   return [m for m in all_metrics if m.name.startswith(ORBAX_METRIC_PREFIXES)]
 
 
@@ -420,7 +564,11 @@ def get_pygrain_metrics() -> list[Metric]:
   else:
     port = PYGRAIN_PROMETHEUS_DEFAULT_PORT
 
-  all_metrics = scrape_prometheus(port)
+  host_str = os.environ.get("PYGRAIN_PROMETHEUS_HOST")
+  if host_str:
+    all_metrics = scrape_prometheus(port, host=host_str)
+  else:
+    all_metrics = scrape_prometheus(port)
   return [m for m in all_metrics if m.name.startswith(PYGRAIN_METRIC_PREFIXES)]
 
 

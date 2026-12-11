@@ -1055,6 +1055,262 @@ class TestMetrics(parameterized.TestCase):
     ):
       _ = metrics.NON_EXISTENT_METRIC_ATTR
 
+  def test_format_prometheus_url_variants_and_precedence(self):
+    valid_cases = [
+        ({}, "http://localhost:9431/metrics"),
+        ({"url": "   "}, "http://localhost:9431/metrics"),
+        ({"host": "10.0.0.5"}, "http://10.0.0.5:9431/metrics"),
+        ({"host": "10.0.0.5:9090"}, "http://10.0.0.5:9090/metrics"),
+        ({"host": "[::1]"}, "http://[::1]:9431/metrics"),
+        ({"host": "[::1]:9090"}, "http://[::1]:9090/metrics"),
+        ({"host": "::1"}, "http://[::1]:9431/metrics"),
+        ({"host": "fd20:1234::5"}, "http://[fd20:1234::5]:9431/metrics"),
+        ({"url": "::1/metrics"}, "http://[::1]:9431/metrics"),
+        (
+            {"url": "http://pathways-head:9431/metrics"},
+            "http://pathways-head:9431/metrics",
+        ),
+        (
+            {"url": "HTTP://pathways-head:9431/metrics"},
+            "http://pathways-head:9431/metrics",
+        ),
+        (
+            {"url": "http://pathways-head:9431"},
+            "http://pathways-head:9431/metrics",
+        ),
+        (
+            {"url": "http://pathways-head:9431/"},
+            "http://pathways-head:9431/metrics",
+        ),
+        (
+            {"url": "https://pathways-head:9431/custom/metrics"},
+            "https://pathways-head:9431/custom/metrics",
+        ),
+        (
+            {"url": "https://pathways-head/custom/metrics"},
+            "https://pathways-head/custom/metrics",
+        ),
+        (
+            {"url": "http://host:9431?foo=bar"},
+            "http://host:9431/metrics?foo=bar",
+        ),
+        (
+            {"url": "http://host:9431/metrics?q=/"},
+            "http://host:9431/metrics?q=/",
+        ),
+        (
+            {"url": "http://host:9431/#section"},
+            "http://host:9431/metrics#section",
+        ),
+        (
+            {"url": "pathways-head:9431/metrics"},
+            "http://pathways-head:9431/metrics",
+        ),
+        (
+            {"url": "pathways-head:9431/"},
+            "http://pathways-head:9431/metrics",
+        ),
+        ({"url": "pathways-head/"}, "http://pathways-head:9431/metrics"),
+        (
+            {"url": "pathways-head:9431/custom/"},
+            "http://pathways-head:9431/custom/metrics",
+        ),
+        (
+            {"url": "host:9431/metrics?next=http://other"},
+            "http://host:9431/metrics?next=http://other",
+        ),
+    ]
+    with mock.patch.dict(os.environ, {}, clear=True):
+      for kwargs, expected in valid_cases:
+        with self.subTest(kwargs=kwargs):
+          self.assertEqual(
+              metrics.format_prometheus_url(9431, **kwargs), expected
+          )
+      self.assertEqual(
+          metrics.format_prometheus_target_desc(9431),
+          "on port 9431",
+      )
+      self.assertEqual(
+          metrics.format_prometheus_target_desc(9431, host="10.0.0.5"),
+          "at http://10.0.0.5:9431/metrics",
+      )
+
+    with mock.patch.dict(
+        os.environ,
+        {
+            "PROMETHEUS_HOST": "env-prom-host",
+            "TPU_INFO_PROMETHEUS_URL": "http://env-url-host:9999/metrics",
+        },
+        clear=True,
+    ):
+      # TPU_INFO_PROMETHEUS_URL takes precedence over host and PROMETHEUS_HOST
+      self.assertEqual(
+          metrics.format_prometheus_url(9431, host="arg-host"),
+          "http://env-url-host:9999/metrics",
+      )
+      # Explicit url argument takes highest precedence
+      self.assertEqual(
+          metrics.format_prometheus_url(
+              9431, host="arg-host", url="explicit-host:8888"
+          ),
+          "http://explicit-host:8888/metrics",
+      )
+
+    with mock.patch.dict(
+        os.environ, {"PROMETHEUS_HOST": "env-prom-host"}, clear=True
+    ):
+      self.assertEqual(
+          metrics.format_prometheus_url(9431),
+          "http://env-prom-host:9431/metrics",
+      )
+      # Explicit host argument overrides PROMETHEUS_HOST
+      self.assertEqual(
+          metrics.format_prometheus_url(9431, host="service-host"),
+          "http://service-host:9431/metrics",
+      )
+
+    # Whitespace-only higher-precedence overrides fall through cleanly.
+    with mock.patch.dict(
+        os.environ,
+        {
+            "TPU_INFO_PROMETHEUS_URL": "   ",
+            "PROMETHEUS_HOST": "env-prom-host",
+        },
+        clear=True,
+    ):
+      self.assertEqual(
+          metrics.format_prometheus_url(9431, url="  ", host="service-host"),
+          "http://service-host:9431/metrics",
+      )
+      self.assertEqual(
+          metrics.format_prometheus_url(9431, host="   "),
+          "http://env-prom-host:9431/metrics",
+      )
+
+  def test_format_prometheus_url_validation_errors(self):
+    invalid_targets = [
+        ("ftp://host/metrics", "Unsupported Prometheus URL scheme"),
+        ("file:///etc/passwd", "Unsupported Prometheus URL scheme"),
+        ("123://host/metrics", "Unsupported Prometheus URL scheme"),
+        ("/metrics", "must include a hostname"),
+        ("http://", "must include a hostname"),
+        ("http:///metrics", "must include a hostname"),
+        ("http://host:/metrics", "empty port"),
+        ("file:/etc/passwd", "empty port"),
+        ("http://host:abc/metrics", "Port"),
+        ("http://host:70000/metrics", "Port"),
+        ("http://host:0/metrics", "between 1 and 65535"),
+        ("http://host with space:9431/metrics", "whitespace"),
+        ("http://user:s3cr3t@host:9431/metrics", "userinfo/credentials"),
+        ("http://user@host:9431/metrics", "userinfo/credentials"),
+        ("http://:s3cr3t@host:9431/metrics", "userinfo/credentials"),
+        ("user:s3cr3t@host", "userinfo/credentials"),
+    ]
+    with mock.patch.dict(os.environ, {}, clear=True):
+      for bad_url, msg_substr in invalid_targets:
+        with self.subTest(bad_url=bad_url):
+          with self.assertRaises(ValueError) as cm:
+            metrics.format_prometheus_url(9431, url=bad_url)
+          self.assertIn(msg_substr, str(cm.exception))
+          self.assertNotIn("s3cr3t", str(cm.exception))
+
+  def test_format_prometheus_target_desc_prebuilt_and_userinfo_stripping(self):
+    with mock.patch.dict(
+        os.environ,
+        {"TPU_INFO_PROMETHEUS_URL": "http://env-other:9999/metrics"},
+        clear=True,
+    ):
+      self.assertEqual(
+          metrics.format_prometheus_target_desc(
+              9431, target_url="http://localhost:9431/metrics"
+          ),
+          "on port 9431",
+      )
+    self.assertEqual(
+        metrics.format_prometheus_target_desc(
+            9431, target_url="http://user:s3cr3t@10.0.0.5:9431/metrics"
+        ),
+        "at http://10.0.0.5:9431/metrics",
+    )
+    self.assertEqual(
+        metrics.format_prometheus_target_desc(
+            9431, target_url="http://user:p@ss@10.0.0.5:9431/metrics"
+        ),
+        "at http://10.0.0.5:9431/metrics",
+    )
+
+  @mock.patch.object(urllib.request, "urlopen", autospec=True)
+  def test_scrape_prometheus_custom_host_and_url(self, mock_urlopen):
+    mock_response = mock.create_autospec(
+        http.client.HTTPResponse, instance=True
+    )
+    mock_response.read.return_value = b""
+    mock_urlopen.return_value.__enter__.return_value = mock_response
+
+    metrics.scrape_prometheus(9431, host="10.0.0.10")
+    mock_urlopen.assert_called_once_with(
+        "http://10.0.0.10:9431/metrics", timeout=2
+    )
+
+    mock_urlopen.reset_mock()
+    metrics.scrape_prometheus(9431, url="http://10.0.0.20:9090/metrics")
+    mock_urlopen.assert_called_once_with(
+        "http://10.0.0.20:9090/metrics", timeout=2
+    )
+
+    # Error message reuses the resolved target_url without re-reading env.
+    def _mutate_env_and_fail(*_args, **_kwargs):
+      os.environ["TPU_INFO_PROMETHEUS_URL"] = "http://mutated:9999/metrics"
+      raise RuntimeError("Connection refused")
+
+    mock_urlopen.side_effect = _mutate_env_and_fail
+    with mock.patch.dict(
+        os.environ,
+        {"TPU_INFO_PROMETHEUS_URL": "http://10.0.0.20:9090/metrics"},
+        clear=True,
+    ):
+      with self.assertRaisesRegex(
+          metrics.PrometheusConnectionError,
+          r"Failed to scrape Prometheus at http://10\.0\.0\.20:9090/metrics",
+      ):
+        metrics.scrape_prometheus(9431)
+
+    mock_urlopen.reset_mock()
+    with self.assertRaises(ValueError) as cm:
+      metrics.scrape_prometheus(
+          9431, url="http://user:s3cr3t@10.0.0.20:9090/metrics"
+      )
+    self.assertNotIn("s3cr3t", str(cm.exception))
+    mock_urlopen.assert_not_called()
+
+  @mock.patch.object(urllib.request, "urlopen", autospec=True)
+  @mock.patch.dict(os.environ, {"ORBAX_PROMETHEUS_HOST": "orbax-head"})
+  def test_get_orbax_metrics_custom_host(self, mock_urlopen):
+    mock_response = mock.create_autospec(
+        http.client.HTTPResponse, instance=True
+    )
+    mock_response.read.return_value = b""
+    mock_urlopen.return_value.__enter__.return_value = mock_response
+
+    metrics.get_orbax_metrics()
+    mock_urlopen.assert_called_once_with(
+        "http://orbax-head:9431/metrics", timeout=2
+    )
+
+  @mock.patch.object(urllib.request, "urlopen", autospec=True)
+  @mock.patch.dict(os.environ, {"PYGRAIN_PROMETHEUS_HOST": "pygrain-head:9500"})
+  def test_get_pygrain_metrics_custom_host(self, mock_urlopen):
+    mock_response = mock.create_autospec(
+        http.client.HTTPResponse, instance=True
+    )
+    mock_response.read.return_value = b""
+    mock_urlopen.return_value.__enter__.return_value = mock_response
+
+    metrics.get_pygrain_metrics()
+    mock_urlopen.assert_called_once_with(
+        "http://pygrain-head:9500/metrics", timeout=2
+    )
+
   def test_get_chip_usage_none_chip_type(self):
     responses = {
         metrics.MetricName.TOTAL_MEMORY: [100, 100],
