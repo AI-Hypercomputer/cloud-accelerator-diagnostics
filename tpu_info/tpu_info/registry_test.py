@@ -1208,6 +1208,94 @@ class RenderMetricsTest(parameterized.TestCase):
     )
     self.assertEqual(result, [])
 
+  @mock.patch.object(metrics, "scrape_prometheus", autospec=True)
+  def test_render_metrics_and_get_raw_metric_with_url_and_host_env(
+      self, mock_scrape
+  ):
+    """Tests render_metrics and get_raw_metric with prometheus_url and host env vars."""
+    mock_scrape.return_value = []
+    reg = registry.MetricRegistry()
+    reg.register(
+        name="orbax_write_size",
+        group="orbax",
+        description="Orbax write size",
+    )(lambda **_kwargs: [])
+    reg.register(
+        name="pygrain_data_sources_read_size",
+        group="pygrain",
+        description="PyGrain read size",
+    )(lambda **_kwargs: [])
+
+    # 1. prometheus_url only
+    reg.render_metrics(
+        [("orbax_write_size", None)],
+        chip_type=None,
+        count=0,
+        prometheus_url="http://10.0.0.5:9431/metrics",
+    )
+    mock_scrape.assert_called_once_with(
+        metrics.ORBAX_PROMETHEUS_DEFAULT_PORT,
+        url="http://10.0.0.5:9431/metrics",
+    )
+
+    mock_scrape.reset_mock()
+    reg.get_raw_metric(
+        "orbax_write_size",
+        chip_type=None,
+        count=0,
+        prometheus_url="http://10.0.0.5:9431/metrics",
+    )
+    mock_scrape.assert_called_once_with(
+        metrics.ORBAX_PROMETHEUS_DEFAULT_PORT,
+        url="http://10.0.0.5:9431/metrics",
+    )
+
+    # 2. ORBAX_PROMETHEUS_HOST only
+    mock_scrape.reset_mock()
+    with mock.patch.dict(os.environ, {"ORBAX_PROMETHEUS_HOST": "10.0.0.6"}):
+      reg.render_metrics(
+          [("orbax_write_size", None)],
+          chip_type=None,
+          count=0,
+      )
+      mock_scrape.assert_called_once_with(
+          metrics.ORBAX_PROMETHEUS_DEFAULT_PORT,
+          host="10.0.0.6",
+      )
+      mock_scrape.reset_mock()
+      reg.get_raw_metric("orbax_write_size", chip_type=None, count=0)
+      mock_scrape.assert_called_once_with(
+          metrics.ORBAX_PROMETHEUS_DEFAULT_PORT,
+          host="10.0.0.6",
+      )
+
+    # 3. Both prometheus_url and PYGRAIN_PROMETHEUS_HOST
+    mock_scrape.reset_mock()
+    with mock.patch.dict(os.environ, {"PYGRAIN_PROMETHEUS_HOST": "10.0.0.7"}):
+      reg.render_metrics(
+          [("pygrain_data_sources_read_size", None)],
+          chip_type=None,
+          count=0,
+          prometheus_url="http://10.0.0.8:9431/metrics",
+      )
+      mock_scrape.assert_called_once_with(
+          metrics.PYGRAIN_PROMETHEUS_DEFAULT_PORT,
+          host="10.0.0.7",
+          url="http://10.0.0.8:9431/metrics",
+      )
+      mock_scrape.reset_mock()
+      reg.get_raw_metric(
+          "pygrain_data_sources_read_size",
+          chip_type=None,
+          count=0,
+          prometheus_url="http://10.0.0.8:9431/metrics",
+      )
+      mock_scrape.assert_called_once_with(
+          metrics.PYGRAIN_PROMETHEUS_DEFAULT_PORT,
+          host="10.0.0.7",
+          url="http://10.0.0.8:9431/metrics",
+      )
+
 
 if __name__ == "__main__":
   absltest.main()

@@ -271,6 +271,8 @@ class MetricRegistry:
       env_var_name: str,
       chip_type: Any = None,
       count: int = 0,
+      host_env_var: str | None = None,
+      prometheus_url: str | None = None,
   ) -> list[console.RenderableType]:
     """Scrapes Prometheus once for a batch of metrics and renders their tables.
 
@@ -295,6 +297,8 @@ class MetricRegistry:
         telemetry (used in connection error instructions).
       chip_type: Optional TPU chip type passed to individual metric handlers.
       count: Number of chips/cores passed to individual metric handlers.
+      host_env_var: Optional environment variable name for the Prometheus host.
+      prometheus_url: Optional Prometheus server URL or host[:port] override.
 
     Returns:
       A list of Rich renderable tables or warning/error panels.
@@ -310,12 +314,21 @@ class MetricRegistry:
     else:
       port = default_port
 
+    host_str = os.environ.get(host_env_var) if host_env_var else None
+    scrape_kwargs: dict[str, str] = {}
+    if host_str:
+      scrape_kwargs["host"] = host_str
+    if prometheus_url is not None:
+      scrape_kwargs["url"] = prometheus_url
     try:
-      all_metrics = metrics.scrape_prometheus(port)
+      all_metrics = metrics.scrape_prometheus(port, **scrape_kwargs)
     except metrics.PrometheusConnectionError:
+      target_desc = metrics.format_prometheus_target_desc(
+          port, host=host_str, url=prometheus_url
+      )
       warning_message = (
-          f"Could not connect to {telemetry_name} Prometheus server on port"
-          f" {port}.\nEnsure your workload is running with"
+          f"Could not connect to {telemetry_name} Prometheus server"
+          f" {target_desc}.\nEnsure your workload is running with"
           f" [bold]{env_var_name}[/bold] environment variable."
       )
       return [
@@ -387,6 +400,7 @@ class MetricRegistry:
       validated_metrics: list[tuple[str, dict[str, Any] | None]],
       chip_type: device.TpuChip | None,
       count: int,
+      prometheus_url: str | None = None,
   ) -> list[console.RenderableType]:
     """Renders visual tables and panels for validated metrics.
 
@@ -401,6 +415,7 @@ class MetricRegistry:
       chip_type: The TPU chip architecture type (e.g. TPU v4, v5e), or None if
         unavailable.
       count: The number of TPU chips or cores present on the host.
+      prometheus_url: Optional Prometheus server URL or host[:port] override.
 
     Returns:
       A list of Rich renderables (e.g., Table, Panel, Text) representing the
@@ -439,6 +454,8 @@ class MetricRegistry:
               env_var_name="ENABLE_ORBAX_PROMETHEUS_TELEMETRY=true",
               chip_type=chip_type,
               count=count,
+              host_env_var="ORBAX_PROMETHEUS_HOST",
+              prometheus_url=prometheus_url,
           )
       )
 
@@ -454,6 +471,8 @@ class MetricRegistry:
               env_var_name="ENABLE_PYGRAIN_PROMETHEUS_TELEMETRY=true",
               chip_type=chip_type,
               count=count,
+              host_env_var="PYGRAIN_PROMETHEUS_HOST",
+              prometheus_url=prometheus_url,
           )
       )
 
@@ -483,6 +502,7 @@ class MetricRegistry:
       chip_type: Any,
       count: int,
       filters: dict[str, Any] | None = None,
+      prometheus_url: str | None = None,
   ) -> Any:
     """Retrieves raw metric data as JSON-serializable structures.
 
@@ -491,6 +511,7 @@ class MetricRegistry:
       chip_type: The TPU chip architecture type (e.g. TPU v4, v5e) or None.
       count: The number of TPU chips or cores present on the host.
       filters: Optional dictionary of metric filter key-value pairs.
+      prometheus_url: Optional Prometheus server URL or host[:port] override.
 
     Returns:
       A JSON-serializable data structure (such as a list of dicts) containing
@@ -524,13 +545,24 @@ class MetricRegistry:
           if desc.group == "orbax"
           else "PYGRAIN_PROMETHEUS_PORT"
       )
+      host_env = (
+          "ORBAX_PROMETHEUS_HOST"
+          if desc.group == "orbax"
+          else "PYGRAIN_PROMETHEUS_HOST"
+      )
       port_str = os.environ.get(port_env)
       if port_str:
         try:
           port = int(port_str)
         except ValueError:
           pass
-      all_metrics = tpu_metrics_mod.scrape_prometheus(port)
+      host_str = os.environ.get(host_env)
+      scrape_kwargs: dict[str, str] = {}
+      if host_str:
+        scrape_kwargs["host"] = host_str
+      if prometheus_url is not None:
+        scrape_kwargs["url"] = prometheus_url
+      all_metrics = tpu_metrics_mod.scrape_prometheus(port, **scrape_kwargs)
       prom_path = tpu_metrics_mod.ORBAX_SHORT_TO_LONG_MAP.get(
           name
       ) or tpu_metrics_mod.PYGRAIN_SHORT_TO_LONG_MAP.get(name)

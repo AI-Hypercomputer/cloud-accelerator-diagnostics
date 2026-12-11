@@ -2674,6 +2674,53 @@ class SerializationAndUtilityTest(parameterized.TestCase):
       self.assertIs(renderables[0], error_panel)
       self.assertIsInstance(renderables[1], rich_table.Table)
 
+  @mock.patch.object(metrics, "scrape_prometheus", autospec=True)
+  def test_prometheus_helpers_with_url_and_host_env(self, mock_scrape):
+    """Tests cli_helper Prometheus functions with prometheus_url and host env vars."""
+    mock_scrape.return_value = []
+
+    cli_helper.fetch_metric_tables(
+        [("orbax_write_size", None)],
+        None,
+        0,
+        prometheus_url="http://10.0.0.5:9431/metrics",
+    )
+    mock_scrape.assert_called_once_with(
+        9431, url="http://10.0.0.5:9431/metrics"
+    )
+
+    mock_scrape.reset_mock()
+    cli_helper.get_metric_table(
+        ("orbax_write_size", None),
+        None,
+        0,
+        prometheus_url="http://10.0.0.5:9431/metrics",
+    )
+    mock_scrape.assert_called_once_with(
+        9431, url="http://10.0.0.5:9431/metrics"
+    )
+
+    mock_scrape.reset_mock()
+    cli_helper.get_prometheus_metric_table(
+        "orbax_write_size", prometheus_url="http://10.0.0.5:9431/metrics"
+    )
+    mock_scrape.assert_called_once_with(
+        9431, url="http://10.0.0.5:9431/metrics"
+    )
+
+    mock_scrape.reset_mock()
+    with mock.patch.dict(os.environ, {"ORBAX_PROMETHEUS_HOST": "10.0.0.9"}):
+      cli_helper.get_prometheus_metric_table("orbax_write_size")
+      mock_scrape.assert_called_once_with(9431, host="10.0.0.9")
+
+      mock_scrape.reset_mock()
+      cli_helper.get_prometheus_metric_table(
+          "orbax_write_size", prometheus_url="http://10.0.0.10:9431/metrics"
+      )
+      mock_scrape.assert_called_once_with(
+          9431, host="10.0.0.9", url="http://10.0.0.10:9431/metrics"
+      )
+
 
 if __name__ == "__main__":
   absltest.main()

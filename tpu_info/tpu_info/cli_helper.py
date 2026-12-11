@@ -344,6 +344,7 @@ def fetch_metric_tables(
     validated_metrics: list[tuple[str, dict[str, Any] | None]],
     chip_type: device.TpuChip | None,
     count: int,
+    prometheus_url: str | None = None,
 ) -> list[console.RenderableType]:
   """Returns a list of metric tables."""
   from tpu_info.registry import MetricRegistry  # pylint: disable=g-import-not-at-top
@@ -359,8 +360,13 @@ def fetch_metric_tables(
       other_metrics.append(metric)
 
   if prom_metrics:
+    render_kwargs = (
+        {"prometheus_url": prometheus_url} if prometheus_url is not None else {}
+    )
     renderables.extend(
-        MetricRegistry().render_metrics(prom_metrics, chip_type, count)
+        MetricRegistry().render_metrics(
+            prom_metrics, chip_type, count, **render_kwargs
+        )
     )
 
   for metric in other_metrics:
@@ -394,10 +400,16 @@ def get_metric_table(
     metric: tuple[str, dict[str, Any] | None],
     chip_type: device.TpuChip | None,
     count: int,
+    prometheus_url: str | None = None,
 ) -> list[console.RenderableType]:
   """Returns a table with the given metric info."""
   from tpu_info.registry import MetricRegistry  # pylint: disable=g-import-not-at-top
-  return MetricRegistry().render_metrics([metric], chip_type, count)
+  render_kwargs = (
+      {"prometheus_url": prometheus_url} if prometheus_url is not None else {}
+  )
+  return MetricRegistry().render_metrics(
+      [metric], chip_type, count, **render_kwargs
+  )
 
 
 def get_tpuz_core_state() -> list[console.RenderableType]:
@@ -1431,12 +1443,14 @@ def get_prometheus_metric_table_from_families(
 
 def get_prometheus_metric_table(
     metric_name: str,
+    prometheus_url: str | None = None,
 ) -> list[console.RenderableType]:
   """Returns tables with a single Prometheus metric.
 
   Args:
     metric_name: The name of the metric to display (e.g.,
       'pygrain_dataset_next_duration').
+    prometheus_url: Optional Prometheus server URL or host[:port] override.
 
   Returns:
     A list of rich RenderableType objects representing the metric tables.
@@ -1445,11 +1459,13 @@ def get_prometheus_metric_table(
     telemetry_name = "Orbax"
     env_var_name = "ENABLE_ORBAX_PROMETHEUS_TELEMETRY=true"
     port_env_var = "ORBAX_PROMETHEUS_PORT"
+    host_env_var = "ORBAX_PROMETHEUS_HOST"
     default_port = metrics.ORBAX_PROMETHEUS_DEFAULT_PORT
   elif metric_name in metrics.PYGRAIN_SHORT_TO_LONG_MAP:
     telemetry_name = "Pygrain"
     env_var_name = "ENABLE_PYGRAIN_PROMETHEUS_TELEMETRY=true"
     port_env_var = "PYGRAIN_PROMETHEUS_PORT"
+    host_env_var = "PYGRAIN_PROMETHEUS_HOST"
     default_port = metrics.PYGRAIN_PROMETHEUS_DEFAULT_PORT
   else:
     return [panel.Panel(f"Unknown metric: {metric_name}", border_style="red")]
@@ -1462,12 +1478,21 @@ def get_prometheus_metric_table(
     except ValueError:
       pass
 
+  host_str = os.environ.get(host_env_var)
+  scrape_kwargs: dict[str, str] = {}
+  if host_str:
+    scrape_kwargs["host"] = host_str
+  if prometheus_url is not None:
+    scrape_kwargs["url"] = prometheus_url
   try:
-    all_metrics = metrics.scrape_prometheus(port)
+    all_metrics = metrics.scrape_prometheus(port, **scrape_kwargs)
   except metrics.PrometheusConnectionError:
+    target_desc = metrics.format_prometheus_target_desc(
+        port, host=host_str, url=prometheus_url
+    )
     warning_message = (
-        f"Could not connect to {telemetry_name} Prometheus server on port"
-        f" {port}.\nEnsure your workload is running with"
+        f"Could not connect to {telemetry_name} Prometheus server"
+        f" {target_desc}.\nEnsure your workload is running with"
         f" [bold]{env_var_name}[/bold] environment variable."
     )
     return [
