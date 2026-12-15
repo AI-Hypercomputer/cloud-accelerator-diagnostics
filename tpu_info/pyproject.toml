@@ -37,14 +37,41 @@ dependencies = [
 authors = [
   { name="Cloud TPU Team", email="cloud-tpu-eng@google.com" },
 ]
-description = "CLI tool to view TPU metrics"
+description = "CLI tool and Python library for Cloud TPU monitoring, process inspection, topology, and telemetry exports"
 readme = "README.md"
 license = {text = "Apache-2.0"}
-requires-python = ">=3.8"
+requires-python = ">=3.10"
+keywords = [
+  "tpu",
+  "cloud-tpu",
+  "google-cloud",
+  "jax",
+  "pytorch",
+  "monitoring",
+  "telemetry",
+  "cli",
+]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: System :: Hardware",
+  "Topic :: System :: Monitoring",
+]
 
 [project.urls]
-homepage = "https://github.com/AI-Hypercomputer/cloud-accelerator-diagnostics/tree/main/tpu_info"
-repository = "https://github.com/AI-Hypercomputer/cloud-accelerator-diagnostics"
+Homepage = "https://github.com/AI-Hypercomputer/cloud-accelerator-diagnostics/tree/main/tpu_info"
+Repository = "https://github.com/AI-Hypercomputer/cloud-accelerator-diagnostics"
+Documentation = "https://cloud.google.com/tpu/docs/tpu-info-cli"
+Issues = "https://github.com/AI-Hypercomputer/cloud-accelerator-diagnostics/issues"
+Changelog = "https://github.com/AI-Hypercomputer/cloud-accelerator-diagnostics/blob/main/tpu_info/CHANGELOG.md"
 
 [project.optional-dependencies]
 test = [
@@ -61,6 +88,7 @@ exclude = [
 
 [tool.hatch.build.targets.wheel]
 exclude = [
+  "*_test.py",
   "*.proto",
 ]
 # HACK: Avoid copying files generated below
