@@ -20,6 +20,7 @@ import io
 import json
 import sys
 import threading
+import time
 from unittest import mock
 
 from absl.testing import absltest
@@ -902,12 +903,31 @@ class CliTest(absltest.TestCase):
         )
       self.assertIn("faster than the supported maximum", f_stderr.getvalue())
 
+  def test_run_dashboard_streaming_invalid_and_non_finite_rates(self):
+    for invalid_rate in (0.0, -1.0, float("nan"), float("inf"), float("-inf")):
+      with self.subTest(rate=invalid_rate), mock.patch.object(
+          time, "sleep", autospec=True
+      ) as mock_sleep, contextlib.redirect_stderr(io.StringIO()) as f_stderr:
+        cli.run_dashboard_streaming(
+            invalid_rate, device.TpuChip.V4, 1, "table", console.Console()
+        )
+        self.assertIn(
+            "Error: Refresh rate must be positive.", f_stderr.getvalue()
+        )
+        mock_sleep.assert_not_called()
+
   def test_run_pmon_streaming_invalid_rate(self):
-    with contextlib.redirect_stderr(io.StringIO()) as f_stderr:
-      cli.run_pmon_streaming(
-          0.0, device.TpuChip.V4, 1, "table", console.Console()
-      )
-    self.assertIn("Error: Refresh rate must be positive.", f_stderr.getvalue())
+    for invalid_rate in (0.0, -1.0, float("nan"), float("inf"), float("-inf")):
+      with self.subTest(rate=invalid_rate), mock.patch.object(
+          time, "sleep", autospec=True
+      ) as mock_sleep, contextlib.redirect_stderr(io.StringIO()) as f_stderr:
+        cli.run_pmon_streaming(
+            invalid_rate, device.TpuChip.V4, 1, "table", console.Console()
+        )
+        self.assertIn(
+            "Error: Refresh rate must be positive.", f_stderr.getvalue()
+        )
+        mock_sleep.assert_not_called()
 
   def test_run_pmon_streaming_capping(self):
     with mock.patch(

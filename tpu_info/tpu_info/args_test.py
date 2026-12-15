@@ -33,12 +33,15 @@ class ArgsTest(absltest.TestCase):
     self.assertEqual(parsed_args.rate, 1.0)
 
   def test_version_flag_set(self):
-    """Tests --version flag."""
+    """Tests --version and -v flags."""
     with mock.patch.object(sys, "argv", ["tpu_info_script_name", "--version"]):
       parsed_args = args.parse_arguments()
     self.assertTrue(
         parsed_args.version, "--version flag should set version to True."
     )
+    with mock.patch.object(sys, "argv", ["tpu_info_script_name", "-v"]):
+      parsed_args = args.parse_arguments()
+    self.assertTrue(parsed_args.version, "-v flag should set version to True.")
 
   def test_explicit_empty_argv(self):
     """Tests that an explicit empty list for argv does not fallback to sys.argv."""

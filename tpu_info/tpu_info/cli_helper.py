@@ -236,6 +236,7 @@ def get_py_compat_warning_panel() -> panel.Panel:
       text.Text(warning_text, style="yellow"),
       title="[bold yellow]Compatibility Warning[/bold yellow]",
       border_style="yellow",
+      box=box.ASCII,
   )
 
 
@@ -1139,6 +1140,7 @@ class TransferLatencyTables:
             f"[yellow]WARNING:[/yellow] {exception_message}",
             title=f"[b]{metric_display_name} Status[/b]",
             border_style="yellow",
+            box=box.ASCII,
         )
 
       else:
@@ -1147,6 +1149,7 @@ class TransferLatencyTables:
             text.Text(exception_message, style="red"),
             title=f"[b]{metric_display_name} Error[/b]",
             border_style="red",
+            box=box.ASCII,
         )
 
     for distribution in transfer_latency_distributions:

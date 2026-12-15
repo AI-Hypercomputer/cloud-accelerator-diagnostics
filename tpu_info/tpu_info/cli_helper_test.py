@@ -34,6 +34,7 @@ from tpu_info import registry
 import grpc
 from prometheus_client.core import Metric
 from prometheus_client.core import Sample
+from rich import box
 from rich import console
 from rich import panel
 from rich import table as rich_table
@@ -659,6 +660,26 @@ class CliHelpersTest(parameterized.TestCase):
         self.assertEqual(
             cli_helper.is_incompatible_python_version(), expected_result
         )
+
+  def test_get_py_compat_warning_panel_uses_ascii_box(self):
+    with mock.patch.object(
+        cli_helper,
+        "_get_libtpusdk_version",
+        autospec=True,
+        return_value=None,
+    ):
+      panel_obj = cli_helper.get_py_compat_warning_panel()
+      self.assertEqual(panel_obj.box, box.ASCII)
+      output = io.StringIO()
+      test_console = console.Console(file=output, width=80)
+      test_console.print(panel_obj)
+      output_str = output.getvalue()
+      self.assertIn("Compatibility Warning", output_str)
+      self.assertIn("(version missing)", output_str)
+      self.assertIn("+---", output_str)
+      self.assertNotIn("╭", output_str)
+      self.assertNotIn("│", output_str)
+      self.assertNotIn("╰", output_str)
 
   def test_calculate_percentile(self):
     # Empty buckets
@@ -1561,6 +1582,7 @@ class LatencyTablesTest(absltest.TestCase):
       result_panel = table_helper.render("host_to_device_transfer_latency")
 
     self.assertIsInstance(result_panel, panel.Panel)
+    self.assertEqual(result_panel.box, box.ASCII)
     self.assertIn("WARNING", str(result_panel.renderable))
     self.assertIn(
         "Host to Device Transfer Latency Status", str(result_panel.title)
@@ -1577,6 +1599,7 @@ class LatencyTablesTest(absltest.TestCase):
       result_panel = table_helper.render("device_to_host_transfer_latency")
 
     self.assertIsInstance(result_panel, panel.Panel)
+    self.assertEqual(result_panel.box, box.ASCII)
     self.assertIn("ERROR", str(result_panel.renderable))
     self.assertIn(
         "Device to Host Transfer Latency Error", str(result_panel.title)

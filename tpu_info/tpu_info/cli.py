@@ -15,6 +15,7 @@
 """Command line interface for tpu-info."""
 
 import datetime
+import math
 import sys
 import time
 from typing import Any
@@ -49,7 +50,7 @@ def run_dashboard_streaming(
     console_obj: console.Console,
 ):
   """Runs the summary dashboard in streaming mode."""
-  if rate <= 0:
+  if not math.isfinite(rate) or rate <= 0:
     print("Error: Refresh rate must be positive.", file=sys.stderr)
     return
 
@@ -136,7 +137,7 @@ def run_pmon_streaming(
     console_obj: console.Console,
 ):
   """Runs the process monitor in streaming mode."""
-  if rate <= 0:
+  if not math.isfinite(rate) or rate <= 0:
     print("Error: Refresh rate must be positive.", file=sys.stderr)
     return
 
@@ -537,3 +538,7 @@ def print_chip_info():
       print(cli_helper.serialize_topo_to_json())
     elif output_format == "csv":
       print(cli_helper.serialize_topo_to_csv())
+
+
+if __name__ == "__main__":
+  print_chip_info()
