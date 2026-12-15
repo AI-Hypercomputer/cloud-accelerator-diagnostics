@@ -15,359 +15,311 @@
  -->
 # `tpu-info` CLI
 
-`tpu-info` is a simple CLI tool for detecting Cloud TPU devices and reading
-runtime metrics from `libtpu`, including memory usage and duty cycle. It
-supports both a static, one-time snapshot and a live streaming mode to monitor
-metrics continuously.
+`tpu-info` is a command-line tool and Python library for detecting Cloud TPU
+accelerators, inspecting OS process ownership, auditing interconnect hardware
+topologies, and querying real-time performance telemetry from `libtpu` and local
+or remote Prometheus endpoints. See the
+[Cloud TPU `tpu-info` documentation](https://cloud.google.com/tpu/docs/tpu-info-cli)
+for additional Cloud TPU monitoring guides.
 
-**Note**: to access `libtpu` utilization metrics, you must have a workload
-running with a supported ML framework, such as JAX or PyTorch/XLA. See the
-[Usage](#usage) section for more information.
+**Note**: Accessing `libtpu` runtime utilization metrics (HBM memory usage,
+TensorCore duty cycle, buffer transfer latencies) requires an active workload on
+the host using a supported ML framework such as JAX or PyTorch (TorchTPU /
+PyTorch/XLA). Host-level Prometheus metrics (`orbax`, `pygrain`) can also be
+queried on CPU-only controller nodes or scraped remotely (for example, in
+disaggregated Pathways deployments). See [Usage](#usage) for details.
 
 ***
 
-## What's New in Version 0.14.2
+## What's New in Version 1.0.0
 
 🚀 **New Features**
 
-* Add support for **Pygrain** metrics from the local Prometheus server
-* Add support for **Orbax** performance and operational metrics from the local
-  Prometheus server
+* **Unified ASCII TUI Dashboard**: 3-zone dashboard (Header, Core Device Status
+  with ASCII bar gauges, Process Ownership) rendered with `rich.box.ASCII` for
+  SSH, tmux, and serial consoles.
+* **Subparser CLI Hierarchy**: Dedicated `dashboard`, `pmon`, `topo`, and
+  `query` subcommands with universal `--format=table|json|csv` machine exports
+  and clean `stdout` for pipelines.
+* **Metric Taxonomy & Filtering**: 57 metrics across 5 domain groups
+  (`execution`, `network`, `orbax`, `pygrain`, `runtime`), tree discovery
+  (`query --list-metrics`), multi-metric queries, `-g/--group`, and
+  `-f/--filter`.
+* **Real-Time Streaming**: Continuous refresh (`--streaming`, `--no-streaming`,
+  `--rate <seconds>`) for `dashboard` and `pmon` with a 30 FPS (`0.033s`) cap.
+* **Backwards Compatibility**: Bare `tpu-info` routes to `dashboard`; legacy
+  v0.x flags (`-p`/`--process`, `--list-metrics`, `--metric`, `-g`/`--group`)
+  route transparently with `stderr` deprecation notices.
+* **Modular Registry & Pathways Support**: Central `MetricRegistry` with
+  single-scrape Prometheus batching, CPU-only `orbax`/`pygrain` queries, and
+  `--prometheus-url` / env overrides for disaggregated Pathways workloads.
 
-🛠️ **Bug Fixes**
+🛠️ **Compatibility & Bug Fixes**
 
-* **[0.14.2]** Fix fatal check failure when importing `tpu_info` directly
-* **[0.14.1]** Fix **ZeroDivisionError** in HLO execution timing metrics
-  calculation when the TPU is idle
-* **[0.14.1]** Fix potential **Rich markup rendering injection**
-  vulnerabilities where malicious telemetry data or error messages could
-  trigger unexpected styles or cause crashes
+* Requires **Python 3.10+** (PEP 585/604 type annotations) and rejects
+  non-positive or non-finite (`NaN`, `inf`, `-inf`) streaming `--rate` values.
+* Uses `rich.box.ASCII` for `Compatibility Warning` and latency warning/error
+  panels, preserves `# Table: <title>` in multi-table CSV exports, and excludes
+  `*_test.py` from built wheels. See
+  [CHANGELOG](https://github.com/AI-Hypercomputer/cloud-accelerator-diagnostics/blob/main/tpu_info/CHANGELOG.md)
+  for `0.14.x` history.
 
 ***
 
-## Installing
-
-Install the latest release using `pip`:
-
-```
-pip install tpu-info
-```
-
-Alternatively, install `tpu-info` from source:
+## Installation
 
 ```bash
+pip install tpu-info
+
+# Or install from source
 pip install git+https://github.com/AI-Hypercomputer/cloud-accelerator-diagnostics/#subdirectory=tpu_info
+```
+
+### Python Environment Compatibility
+
+`tpu-info` v1.0.0 requires **Python 3.10 or newer**:
+
+- **Python 3.10 & 3.11**: Supported for all `libtpu` SDK telemetry metrics
+  (`libtpu == 0.0.20` specifically requires Python 3.11).
+- **Python 3.12+**: Supported with `libtpu > 0.0.20` (for example, `0.0.23+`).
+  With `libtpu <= 0.0.20` or without `libtpu`, device detection, `topo`, and
+  `pmon` remain available while `libtpu` SDK metrics show a warning panel.
+
+***
+
+## Version & Compatibility Checking
+
+Check installed versions with `--version` (or `-v`):
+
+```bash
+$ tpu-info --version
+- tpu-info version: 1.0.0
+- libtpu version: 0.0.44
+- accelerator type: v6e
+```
+
+In an incompatible environment (for example, without `libtpu`), `tpu-info`
+displays an ASCII warning panel and reports `N/A`:
+
+```text
+$ tpu-info --version
+ERROR: libtpu not found.
++--------------------------- Compatibility Warning ----------------------------+
+| Some features are disabled due to an incompatibility between the libtpu SDK  |
+| (version missing) and Python 3.12.                                           |
+|                                                                              |
+| For full functionality, please use a different Python environment.           |
++------------------------------------------------------------------------------+
+- tpu-info version: 1.0.0
+- libtpu version: N/A (incompatible environment)
+- accelerator type: N/A (incompatible environment)
+```
+
+Machine-readable version output (`--format json` or `--format csv`):
+
+```json
+{
+  "tpu_info_version": "1.0.0",
+  "libtpu_version": "0.0.44",
+  "accelerator_type": "v6e"
+}
+```
+
+```csv
+tpu_info_version,libtpu_version,accelerator_type
+1.0.0,0.0.44,v6e
 ```
 
 ***
 
 ## Usage
 
-To view current TPU utilization data, `tpu-info` requires a running TPU workload
-with supported ML framework[^1] such as JAX or PyTorch/XLA. For example:
+Start a TPU workload with a supported ML framework[^1] such as JAX or PyTorch
+(TorchTPU / PyTorch/XLA), then run `tpu-info` on the host:
 
-```
+```python
 # JAX
->>> import jax
->>> jax.device_count()
-4
-# Create a tensor on the TPU
->>> t = jax.numpy.ones((300, 300))
+import jax
+print("Available TPU devices:", jax.device_count())
+tensor = jax.numpy.ones((1000, 1000))
 
-# PyTorch/XLA
->>> import torch
->>> import torch_xla
->>> t = torch.randn((300, 300), device=torch_xla.device())
+# PyTorch (TorchTPU / PyTorch/XLA)
+import torch
+import torch_xla
+tensor = torch.randn((1000, 1000), device=torch_xla.device())
 ```
 
-Then, on the same machine, you can run the `tpu-info` command in your terminal.
+***
 
-### Static Mode
+## Unified TUI Dashboard (`tpu-info` / `tpu-info dashboard`)
 
-Run the following command for a one-time snapshot of the current metrics.
+Displays Zone 1 (Header), Zone 2 (Core Device Status with ASCII bar gauges),
+and Zone 3 (Process Ownership; abbreviated to 2 of 8 devices):
 
-```bash
+```text
 $ tpu-info
-Libtpu version: 0.0.19.dev20250721+nightly
-Accelerator type: v6e
-
-TPU Chips
-
-| Chip        | Type         | Devices | PID     |
-|-------------|--------------|---------|---------|
-| /dev/vfio/0 | TPU v6e chip | 1       | 1469584 |
-| /dev/vfio/1 | TPU v6e chip | 1       | 1469584 |
-| /dev/vfio/2 | TPU v6e chip | 1       | 1469584 |
-| /dev/vfio/3 | TPU v6e chip | 1       | 1469584 |
-
-TPU Runtime Utilization
-
-| Chip | HBM Usage (GiB)       | Duty cycle |
-|------|-----------------------|------------|
-| 0    | 18.45 GiB / 31.25 GiB |    100.00% |
-| 1    | 10.40 GiB / 31.25 GiB |    100.00% |
-| 2    | 10.40 GiB / 31.25 GiB |    100.00% |
-| 3    | 10.40 GiB / 31.25 GiB |    100.00% |
-
-TensorCore Utilization
-
-| Core ID | TensorCore Utilization |
-|---------|------------------------|
-| 0       | 13.60%                 |
-| 1       | 14.81%                 |
-| 2       | 14.36%                 |
-| 3       | 13.60%                 |
-
-TPU Buffer Transfer Latency
-
-| Buffer Size  | P50          | P90          | P95          | P999         |
-|--------------|--------------|--------------|--------------|--------------|
-| 8MB+         | 108978.82 us | 164849.81 us | 177366.42 us | 212419.07 us |
-| 4MB+         | 21739.38 us  | 38126.84 us  | 42110.12 us  | 55474.21 us  |
-
-TPU Inbound Buffer Transfer Latency
-
-| Buffer Size  | P50          | P90          | P95          | P999         |
-|--------------|--------------|--------------|--------------|--------------|
-| 8MB+         | 18945.59 us  | 34461.46 us  | 39652.74 us  | 56051.94 us  |
-| 4MB+         | 4829.09 us   | 8594.43 us   | 10236.53 us  | 17754.86 us  |
-
-TPU Host Compute Latency
-
-| Buffer Size  | P50          | P90          | P95          | P999         |
-|--------------|--------------|--------------|--------------|--------------|
-| 8MB+         | 998.17 us    | 3605.34 us   | 6292.10 us   | 11608.01 us  |
-| 4MB+         | 678.33 us    | 2611.93 us   | 5258.30 us   | 11083.23 us  |
-
-TPU gRPC TCP Minimum RTT
-
-| P50      | P90      | P95      | P999     |
-|----------|----------|----------|----------|
-| 35.99 us | 52.15 us | 53.83 us | 55.51 us |
-
-TPU gRPC TCP Delivery Rate
-
-| P50           | P90           | P95           | P999          |
-|---------------|---------------|---------------|---------------|
-| 12305.96 Mbps | 18367.10 Mbps | 24872.11 Mbps | 44841.55 Mbps |
-
++------------------------------------------------------------------------------+
+| tpu-info Version: 1.0.0               |   Timestamp: 2026-09-08 17:56:34 UTC |
+| libtpu Version:   0.0.44              |   Mode: One-shot                     |
+| TPU Topology:     8xv6e               |                                      |
++------------------------------------------------------------------------------+
+TPU Device Status
++------------------------------------------------------------------------------+
+|           | Memory Usage   | Memory Bar     | HBM Bandwidth  | TensorCore    |
+| Device ID | (Used/Total)   | Gauge          | Util           | Duty Cycle    |
+|-----------+----------------+----------------+----------------+---------------|
+| 0         | 16.46 GiB /    | [|||||.....]   | [..........]   | [||||||||||]  |
+|           | 31.24 GiB      | 52.7%          | N/A            | 99.8%         |
+| 1         | 16.45 GiB /    | [|||||.....]   | [..........]   | [||||||||||]  |
+|           | 31.24 GiB      | 52.7%          | N/A            | 100.0%        |
+| ...       | ...            | ...            | ...            | ...           |
++------------------------------------------------------------------------------+
+TPU Process Monitor
++------------------------------------------------------------------------------+
+|           | Device Path / VFIO   |        |              |                   |
+| Device ID | Path                 | PID    | Process Name | Memory Allocation |
+|-----------+----------------------+--------+--------------+-------------------|
+| 0         | /dev/vfio/0          | 866115 | python       | 16.46 GiB         |
+| 1         | /dev/vfio/1          | 866115 | python       | 16.45 GiB         |
+| ...       | ...                  | ...    | ...          | ...               |
++------------------------------------------------------------------------------+
 ```
 
-### Streaming Mode
+> **Telemetry Resilience**: When no workload is running or RPCs are unreachable,
+> `tpu-info` shows a `Telemetry Warning` panel and renders `N/A` gauges.
 
-You can run `tpu-info` in a streaming mode to periodically refresh and display
-the utilization statistics.
+### Continuous Streaming Mode
+
+Refresh continuously with `--streaming` and a positive, finite `--rate <sec>`
+(default `1.0`s, capped at 30 FPS / `0.033`s); pass `--no-streaming` to disable:
 
 ```bash
-# Refresh stats every 2 seconds
-tpu-info --streaming --rate 2
-```
-```
-Refresh rate: 0.1s
-Last update: 2025-07-24 11:00:59 UTC
-Libtpu version: 0.0.19.dev20250721+nightly
-Accelerator type: v6e
-
-TPU Chips
-
-| Chip         | Type         | Devices | PID    |
-|--------------|--------------|---------|--------|
-| /dev/vfio/0  | TPU v6e chip | 1       | 1022   |
-| /dev/vfio/1  | TPU v6e chip | 1       | 1022   |
-| /dev/vfio/2  | TPU v6e chip | 1       | 1022   |
-| /dev/vfio/3  | TPU v6e chip | 1       | 1022   |
-
-TPU Runtime Utilization
-
-| Chip   | HBM Usage (GiB)          | Duty cycle |
-|--------|--------------------------|------------|
-| 8      | 17.26 GiB / 31.25 GiB    |    100.00% |
-| 9      |  9.26 GiB / 31.25 GiB    |    100.00% |
-| 12     |  9.26 GiB / 31.25 GiB    |    100.00% |
-| 13     |  9.26 GiB / 31.25 GiB    |    100.00% |
-
-TensorCore Utilization
-
-| Core ID | TensorCore Utilization |
-|---------|------------------------|
-| 0       | 15.17%                 |
-| 1       | 14.62%                 |
-| 2       | 14.68%                 |
-| 3       | 15.14%                 |
-
-TPU Buffer Transfer Latency
-
-| Buffer Size  | P50          | P90          | P95          | P999         |
-|--------------|--------------|--------------|--------------|--------------|
-| 8MB+         | 18264.03 us  | 33263.06 us  | 35990.98 us  | 53997.32 us  |
-
-TPU Inbound Buffer Transfer Latency
-
-| Buffer Size  | P50          | P90          | P95          | P999         |
-|--------------|--------------|--------------|--------------|--------------|
-| 8MB+         | 18316.95 us  | 32857.03 us  | 36501.59 us  | 58854.54 us  |
-
-TPU Host Compute Latency
-
-| Buffer Size  | P50          | P90          | P95          | P999         |
-|--------------|--------------|--------------|--------------|--------------|
-| 8MB+         | 678.33 us    | 2611.93 us   | 5258.30 us   | 11083.23 us  |
-
-TPU gRPC TCP Minimum RTT
-
-| P50      | P90      | P95      | P999     |
-|----------|----------|----------|----------|
-| 35.99 us | 52.15 us | 53.83 us | 55.51 us |
-
-TPU gRPC TCP Delivery Rate
-
-| P50           | P90           | P95           | P999          |
-|---------------|---------------|---------------|---------------|
-| 12305.96 Mbps | 18367.10 Mbps | 24872.11 Mbps | 44841.55 Mbps |
+tpu-info dashboard --streaming --rate 2
 ```
 
-### Version
+Streaming also works with `--format json` and `--format csv`, emitting
+snapshots to `stdout` and status notices to `stderr`.
 
-To check the installed version of `tpu-info`, libtpu version and accelerator
-type of the TPU chip, use the `--version` or `-v` flag.
+***
 
-##### Compatible Environment:
-```bash
-$ tpu-info --version
-- tpu-info version: 0.8.0
-- libtpu version: 0.0.18
-- accelerator type: v6e
+## Dedicated Process Monitor (`tpu-info pmon`)
+
+Isolate per-chip PIDs and memory allocations (supports `--streaming`,
+`--no-streaming`, `--rate`, and `--format {table,json,csv}`):
+
+```text
+$ tpu-info pmon
+TPU Process Monitor
++------------------------------------------------------------------------------+
+|           | Device Path / VFIO   |        |              |                   |
+| Device ID | Path                 | PID    | Process Name | Memory Allocation |
+|-----------+----------------------+--------+--------------+-------------------|
+| 0         | /dev/vfio/0          | 866115 | python       | 16.46 GiB         |
+| 1         | /dev/vfio/1          | 866115 | python       | 16.45 GiB         |
+| ...       | ...                  | ...    | ...          | ...               |
++------------------------------------------------------------------------------+
 ```
 
-##### Incompatible Environment (Python 3.12+):
-```bash
-$ tpu-info --version
-- tpu-info version: 0.8.0
-- libtpu version: N/A (incompatible environment)
-- accelerator type: N/A (incompatible environment)
+***
+
+## Hardware Interconnect Topology (`tpu-info topo`)
+
+Display physical PCI bus addresses, core indices, device IDs, and VFIO paths:
+
+```text
+$ tpu-info topo
+TPU Topology & PCI/IOMMU Mappings
++------------------------------------------------------------------------------+
+| PCI Address     | PCI Base        |            |           | VFIO Path       |
+| (Full)          | Address         | Core Index | Device ID | (IOMMU)         |
+|-----------------+-----------------+------------+-----------+-----------------|
+| 0000:00:04.0    | 0000:00:04      | 0          | 0x006f    | /dev/vfio/0     |
+| 0000:00:05.0    | 0000:00:05      | 0          | 0x006f    | /dev/vfio/1     |
+| ...             | ...             | ...        | ...       | ...             |
++------------------------------------------------------------------------------+
 ```
 
-### Process
+***
 
-You can use the `--process` or `-p` flag to display information about the
-processes currently running on the TPU.
+## Targeted Metric Querying (`tpu-info query`)
+
+### Metric Catalog Discovery (`--list-metrics`)
+
+List all 57 registered metrics grouped across 5 domain namespaces:
+
+```text
+$ tpu-info query --list-metrics
+Supported Telemetry Metrics
+├── execution (6 metrics)
+│   ├── core_state: TPUz core states (Chip ID, Global Core ID, Core Type, xdb Server)
+│   ├── hlo_exec_timing: HLO execution timing distribution in microseconds
+│   └── ... (hlo_queue_size, queued_programs, sequencer_state, sequencer_state_detailed)
+├── network (8 metrics)
+│   ├── buffer_transfer_latency: Cumulative distribution of DCN transfer latencies in microseconds
+│   ├── collective_e2e_latency: Cumulative distribution of collective end-to-end latencies in microseconds
+│   └── ... (device_to_host/host_to_device, grpc_tcp_*, host_compute, inbound_buffer)
+├── orbax (33 metrics)
+│   ├── checkpoint_write_async_blocking_duration: ... (/jax/checkpoint/write/async/blocking_duration_secs)
+│   └── ... (32 additional Orbax read/write checkpoint metrics)
+├── pygrain (5 metrics)
+│   ├── pygrain_data_sources_read_size: Pygrain Data Sources Read Size (/grain/python/data_sources/bytes_read)
+│   └── ... (4 additional PyGrain dataloader/dataset metrics)
+└── runtime (5 metrics)
+    ├── duty_cycle_percent: TPU TensorCore duty cycle percentage per core
+    ├── hbm_usage: TPU HBM memory usage per device (GiB)
+    └── ... (runtime_hbm_utilization, tensorcore_idle_duration, tensorcore_utilization)
+```
+
+### Multi-Metric Extraction & Domain Groups (`-g`, `--group`)
+
+Query multiple metrics (comma-separated, space-separated, or repeated
+`--metric` flags) or entire domain groups (`-g`/`--group`):
 
 ```bash
-$ tpu-info --process
-TPU Process Info
-
-| Chip        | PID    | Process Name |
-|-------------|--------|--------------|
-| /dev/vfio/0 | 799657 | python3      |
-| /dev/vfio/1 | 799657 | python3      |
-| /dev/vfio/2 | 799657 | python3      |
-| /dev/vfio/3 | 799657 | python3      |
-| /dev/vfio/4 | 799657 | python3      |
-| /dev/vfio/5 | 799657 | python3      |
-| /dev/vfio/6 | 799657 | python3      |
-| /dev/vfio/7 | 799657 | python3      |
+$ tpu-info query --metric duty_cycle_percent,hbm_usage
+$ tpu-info query -g runtime -g network
 ```
 
-### List Metrics
-
-You can use the `--list_metrics` flag to display all supported metrics that can
-be given along with the `--metric` flag.
-
-```bash
-$ tpu-info --list_metrics
-╭─ Supported Metrics ─────────────────────────────────────────────────────────────────────────────╮
-│         buffer_transfer_latency                                                                 │
-│         checkpoint_write_async_blocking_duration                                                │
-│         checkpoint_write_async_commit_duration                                                  │
-│         checkpoint_write_async_commit_future_count                                              │
-│         checkpoint_write_async_metadata_write_duration                                          │
-│         checkpoint_write_async_ocdbt_merge_duration                                             │
-│         checkpoint_write_async_thread_duration                                                  │
-│         checkpoint_write_async_total_duration                                                   │
-│         checkpoint_write_duration_since_last_checkpoint                                         │
-│         checkpoint_write_get_old_steps_duration                                                 │
-│         checkpoint_write_old_steps_examined_count                                               │
-│         checkpoint_write_preemption_duration_saved                                              │
-│         checkpoint_write_remove_steps_duration                                                  │
-│         checkpoint_write_wait_for_previous_duration                                             │
-│         collective_e2e_latency                                                                  │
-│         core_state                                                                              │
-│         device_to_host_transfer_latency                                                         │
-│         duty_cycle_percent                                                                      │
-│         grpc_tcp_delivery_rate                                                                  │
-│         grpc_tcp_min_rtt                                                                        │
-│         hbm_usage                                                                               │
-│         hlo_exec_timing                                                                         │
-│         hlo_queue_size                                                                          │
-│         host_compute_latency                                                                    │
-│         host_to_device_transfer_latency                                                         │
-│         inbound_buffer_transfer_latency                                                         │
-│         orbax_read_async_blocking_duration                                                      │
-│         orbax_read_async_start_count                                                            │
-│         orbax_read_start_count                                                                  │
-│         orbax_read_storage_type                                                                 │
-│         orbax_read_total_duration                                                               │
-│         orbax_read_worker_io_requested_size                                                     │
-│         orbax_read_worker_io_requested_throughput                                               │
-│         orbax_write_async_directory_creation_duration                                           │
-│         orbax_write_async_start_count                                                           │
-│         orbax_write_blocking_throughput                                                         │
-│         orbax_write_checkpoint_start_sync_duration                                              │
-│         orbax_write_directory_creation_duration                                                 │
-│         orbax_write_preemption_count                                                            │
-│         orbax_write_replicated_array_size                                                       │
-│         orbax_write_sharded_array_size                                                          │
-│         orbax_write_size                                                                        │
-│         orbax_write_start_count                                                                 │
-│         orbax_write_storage_type                                                                │
-│         orbax_write_success_count                                                               │
-│         orbax_write_throughput                                                                  │
-│         pygrain_data_sources_read_size                                                          │
-│         pygrain_dataloader_iterator_get_next_duration                                           │
-│         pygrain_dataset_next_duration                                                           │
-│         pygrain_dataset_prefetch_buffer_ready_count                                             │
-│         pygrain_dataset_source_read_duration                                                    │
-│         queued_programs                                                                         │
-│         runtime_hbm_utilization                                                                 │
-│         sequencer_state                                                                         │
-│         sequencer_state_detailed                                                                │
-│         tensorcore_idle_duration                                                                │
-│         tensorcore_utilization                                                                  │
-╰─────────────────────────────────────────────────────────────────────────────────────────────────╯
-```
-
-### Metric
-
-You can use the `--metric` flag to display specific metrics. You can specify
-multiple metrics separated by spaces with multiple `--metric` flags.
-
-```bash
-$ tpu-info --metric duty_cycle_percent --metric hbm_usage
+```text
 TPU Duty Cycle
-
++--------------------------+
 | Core ID | Duty Cycle (%) |
-|---------|----------------|
-| 0       | 100.00%        |
+|---------+----------------|
+| 0       | 99.80%         |
 | 1       | 100.00%        |
-| 2       | 100.00%        |
-| 3       | 100.00%        |
-| 4       | 100.00%        |
-| 5       | 100.00%        |
-| 6       | 100.00%        |
-| 7       | 100.00%        |
-
+| ...     | ...            |
++--------------------------+
 TPU HBM Usage
-
-| Chip   | HBM Usage (GiB)       |
-|--------|-----------------------|
-| 0      | 29.50 GiB / 31.25 GiB |
-| 1      | 21.50 GiB / 31.25 GiB |
-| 2      | 21.50 GiB / 31.25 GiB |
-| 3      | 21.50 GiB / 31.25 GiB |
-| 4      | 21.50 GiB / 31.25 GiB |
-| 5      | 21.50 GiB / 31.25 GiB |
-| 6      | 21.50 GiB / 31.25 GiB |
-| 7      | 21.50 GiB / 31.25 GiB |
++--------------------------------+
+| Device | HBM Usage (GiB)       |
+|--------+-----------------------|
+| 0      | 16.46 GiB / 31.24 GiB |
+| 1      | 16.45 GiB / 31.24 GiB |
+| ...    | ...                   |
++--------------------------------+
 ```
+
+> **Domain Prerequisites**: `orbax` requires
+> `ENABLE_ORBAX_PROMETHEUS_TELEMETRY=true` and `pygrain` requires
+> `ENABLE_PYGRAIN_PROMETHEUS_TELEMETRY=true` (default
+> `http://localhost:9431/metrics`; override via `--prometheus-url` or
+> `TPU_INFO_PROMETHEUS_URL` / `*_PROMETHEUS_HOST` / `*_PROMETHEUS_PORT`).
+> `network` multi-slice latency metrics require
+> `TPU_RUNTIME_METRICS_PORTS=8431,8432,8433,8434`.
+
+### Key-Value Metric Filtering (`-f`, `--filter`)
+
+Attach at most one `-f`/`--filter` to the preceding metric. The `percentile`
+filter (`p50`, `p90`, `p95`, `p999`) is supported for the six transfer and
+host-compute latency metrics (`buffer_transfer_latency`,
+`inbound_buffer_transfer_latency`, `host_to_device_transfer_latency`,
+`device_to_host_transfer_latency`, `collective_e2e_latency`,
+`host_compute_latency`):
+
+```bash
+$ tpu-info query --metric buffer_transfer_latency -f "percentile:[p50,p90]"
+```
+
+***
 
 [^1]: Releases from before 2024 may not be compatible.
