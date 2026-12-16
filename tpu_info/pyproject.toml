@@ -20,7 +20,7 @@ requires = ["hatchling", "hatch-build-scripts", "grpcio-tools>=1.65.5,<1.72.0"]
 build-backend = "hatchling.build"
 
 [project]
-version = "0.14.2"
+version = "1.0.0"
 name = "tpu-info"
 dependencies = [
   # Floors set by the protos generated at build time: the `grpcio-tools` pin
