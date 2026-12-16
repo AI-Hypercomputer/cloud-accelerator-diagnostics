@@ -320,6 +320,188 @@ host-compute latency metrics (`buffer_transfer_latency`,
 $ tpu-info query --metric buffer_transfer_latency -f "percentile:[p50,p90]"
 ```
 
+### CPU-Only & Disaggregated Workloads (Pathways / Remote Prometheus)
+
+In disaggregated deployments (such as Pathways on GKE), Python workloads,
+Orbax checkpointing, and PyGrain data loaders run on a CPU-only controller pod
+exposing Prometheus metrics on port `9431`, while TPU devices run on separate
+TPU worker pods. `tpu-info query` supports both sides across `table`, `json`,
+and `csv`:
+
+#### Querying on CPU-Only Controller Hosts
+
+Host-backed Prometheus metric groups (`orbax`, `pygrain`) bypass local TPU chip
+detection and defer `libtpu` compatibility checks:
+
+```bash
+$ tpu-info query -g orbax -g pygrain
+$ tpu-info query --metric orbax_write_size,pygrain_data_sources_read_size --format json
+```
+
+When a query on a CPU-only host mixes host (`orbax`, `pygrain`) and hardware
+(`runtime`, `execution`, `network`) metrics, `tpu-info` returns the available
+host metrics and gracefully skips hardware metrics (`TPU Hardware Metrics
+Skipped` panel in `table`, `"ERROR: No TPU chips found."` per key in `json`, or
+a `WARNING:` line on `stderr` in `csv`).
+
+#### Scraping Remote Prometheus Endpoints (`--prometheus-url`)
+
+From a TPU worker pod or sidecar, pass `--prometheus-url` (or
+`--prometheus_url`) on `tpu-info query` or set environment variables to scrape
+a remote controller alongside local TPU hardware metrics:
+
+```bash
+$ tpu-info query -g runtime -g orbax -g pygrain --prometheus-url pathways-head:9431
+$ tpu-info query -g orbax --prometheus-url http://10.92.1.11:9431/metrics
+$ PROMETHEUS_HOST=pathways-head tpu-info query -g runtime -g orbax --format json
+```
+
+Target endpoints resolve in strict precedence order (first non-blank wins):
+
+1. `--prometheus-url` / `--prometheus_url` CLI flag (on `tpu-info query`)
+2. `TPU_INFO_PROMETHEUS_URL`
+3. Service-specific host (`ORBAX_PROMETHEUS_HOST` or `PYGRAIN_PROMETHEUS_HOST`)
+4. `PROMETHEUS_HOST`
+5. Default `http://localhost:<port>/metrics` (`9431`, or
+   `ORBAX_PROMETHEUS_PORT` / `PYGRAIN_PROMETHEUS_PORT` when schemeless)
+
+Only `http` and `https` schemes are accepted (schemeless `host` or `host:port`
+defaults to `http://` with `/metrics`), and embedded credentials
+(`user:pass@host`) are rejected.
+
+***
+
+## Universal Machine Exports (`--format=table|json|csv`)
+
+Every subcommand supports `--format {table,json,csv}`.
+
+### Dashboard Exports (`tpu-info dashboard --format json|csv`)
+
+```json
+{
+  "timestamp": "2026-09-08T17:56:34.123456+00:00",
+  "tpu_info_version": "1.0.0",
+  "libtpu_version": "0.0.44",
+  "topology": "8xv6e",
+  "devices": [
+    {
+      "device_id": 0,
+      "device_path": "/dev/vfio/0",
+      "memory_used_bytes": 17673790423,
+      "memory_total_bytes": 33543694582,
+      "duty_cycle_pct": 99.8,
+      "hbm_bandwidth_util_pct": null,
+      "process": {"pid": 866115, "name": "python"}
+    }
+  ]
+}
+```
+
+```csv
+timestamp,device_id,device_path,memory_used_bytes,memory_total_bytes,duty_cycle_pct,hbm_bandwidth_util_pct,pid,process_name
+2026-09-08T17:56:34.123456+00:00,0,/dev/vfio/0,17673790423,33543694582,99.8,,866115,python
+2026-09-08T17:56:34.123456+00:00,1,/dev/vfio/1,17663053004,33543694582,100.0,,866115,python
+```
+
+### Process Monitor & Topology Exports (`pmon` / `topo --format json|csv`)
+
+```json
+[{"device_id": 0, "device_path": "/dev/vfio/0", "pid": 866115, "process_name": "python", "memory_used_bytes": 17673790423}]
+```
+
+```csv
+device_id,device_path,pid,process_name,memory_used_bytes
+0,/dev/vfio/0,866115,python,17673790423
+1,/dev/vfio/1,866115,python,17663053004
+```
+
+```json
+[{"pci_addr_full": "0000:00:04.0", "pci_base_addr": "0000:00:04", "core_index": 0, "device_id": "0x006f", "vfio_path": "/dev/vfio/0"}]
+```
+
+```csv
+pci_addr_full,pci_base_addr,core_index,device_id,vfio_path
+0000:00:04.0,0000:00:04,0,0x006f,/dev/vfio/0
+0000:00:05.0,0000:00:05,0,0x006f,/dev/vfio/1
+```
+
+### Metric Catalog & Query Exports (`tpu-info query --format json|csv`)
+
+Export the metric catalog with `tpu-info query --list-metrics --format json|csv`
+(JSON groups `{"execution": [{"name": "...", "description": "..."}], ...}` or
+CSV `group,name,description`), or export targeted metric queries:
+
+```json
+{
+  "timestamp": "2026-09-08T17:56:34.123456+00:00",
+  "metrics": {
+    "hbm_usage": [
+      {"device_id": 0, "memory_usage": 17673790423, "total_memory": 33543694582, "duty_cycle_pct": 99.8}
+    ]
+  }
+}
+```
+
+Single-metric CSV queries emit plain headers and rows; multi-metric CSV queries
+separate sections with `# Table: <title>`:
+
+```csv
+# Table: TPU Duty Cycle
+Core ID,Duty Cycle (%)
+0,99.80%
+1,100.00%
+
+# Table: TPU HBM Usage
+Device,HBM Usage (GiB)
+0,16.46 GiB / 31.24 GiB
+1,16.45 GiB / 31.24 GiB
+```
+
+> **Metric Serialization**: `query --format json` reflects domain provider
+> structures (`memory_usage`, `total_memory`), whereas `dashboard` and `pmon`
+> serialize standardized byte keys (`memory_used_bytes`, `memory_total_bytes`).
+
+### Stdout Purity & Shell Automation
+
+In `--format json` and `--format csv` modes, diagnostics, streaming notices,
+and deprecation warnings write to `stderr`, keeping `stdout` parseable:
+
+```bash
+# Total allocated HBM bytes across all devices
+$ tpu-info dashboard --format json | jq '[.devices[].memory_used_bytes] | add'
+
+# Devices with duty cycle above 90%
+$ tpu-info dashboard --format json | jq '.devices[] | select(.duty_cycle_pct > 90)'
+
+# Active PIDs and process names from CSV
+$ tpu-info pmon --format csv | awk -F',' 'NR > 1 && $3 != "" {print $3, $4}'
+```
+
+***
+
+## Backwards Compatibility & Migration Guide
+
+`tpu-info` v1.0 preserves full backwards compatibility with v0.x flags. Bare
+`tpu-info` and streaming flags route silently to `dashboard`; legacy
+operational flags route to their new subcommands with a `stderr` notice:
+
+| Legacy Invocation (v0.x) | Translated v1.0 Command | Notice | Behavior |
+| :--- | :--- | :--- | :--- |
+| `tpu-info` | `tpu-info dashboard` | No | 3-zone ASCII dashboard |
+| `tpu-info --streaming --rate 2` | `tpu-info dashboard --streaming --rate 2` | No | Live dashboard refresh |
+| `tpu-info -p` / `--process` | `tpu-info pmon` | `stderr` | Process & memory monitor |
+| `tpu-info --list-metrics` / `--list_metrics` | `tpu-info query --list-metrics` | `stderr` | Metric catalog tree |
+| `tpu-info --metric duty_cycle_percent` | `tpu-info query --metric duty_cycle_percent` | `stderr` | Targeted metric query |
+| `tpu-info -g runtime` / `--group runtime` | `tpu-info query -g runtime` | `stderr` | Domain group query |
+
+Global options (`--format`, `-v`/`--version`) work before or after the
+subcommand:
+
+```bash
+$ tpu-info --format json pmon
+$ tpu-info pmon --format json
+```
+
 ***
 
 [^1]: Releases from before 2024 may not be compatible.
